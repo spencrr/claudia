@@ -5,7 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
-import { claudeEnv, claudeSettings, codexArgs, codexEnv, defaultClaudeModel, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, isClientMetaCommand, peekModel, quoteForCmd, runClient, writeClaudeSettings, type Proxy } from '../src/launch.ts';
+import { claudeEnv, claudeSettings, codexArgs, codexEnv, defaultClaudeModel, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, isClientMetaCommand, peekCodexConfig, peekModel, quoteForCmd, runClient, writeClaudeSettings, type Proxy } from '../src/launch.ts';
 import type { OpenAIModel } from '../src/routes.ts';
 
 const model = (id: string, extra: Partial<OpenAIModel> = {}): OpenAIModel => ({ id, object: 'model', created: 0, owned_by: 'x', supported_endpoints: [], ...extra });
@@ -13,12 +13,28 @@ const catalog = [model('claude-sonnet-5-5'), model('claude-haiku-4.5'), model('g
 const proxy: Proxy = { url: 'http://127.0.0.1:1', apiKey: undefined, close() { } };
 
 describe('peekModel', () => {
-	test('reads --model / -m without mutating args', () => {
+	test('reads --model / -m in all spellings and stops at --', () => {
 		assert.equal(peekModel(['--model', 'gpt-6-astra', '--continue']), 'gpt-6-astra');
 		assert.equal(peekModel(['-p', 'hi', '--model=gemini-4-argon']), 'gemini-4-argon');
 		assert.equal(peekModel(['-m', 'grok-4.7']), 'grok-4.7');
+		assert.equal(peekModel(['-m=gpt-5.6-sol']), 'gpt-5.6-sol');
+		assert.equal(peekModel(['-mgpt-5.6-sol']), 'gpt-5.6-sol');
+		assert.equal(peekModel(['-p', 'hi', '--', '--model', 'ignored']), undefined);
 		assert.equal(peekModel(['-p', 'hi']), undefined);
 		assert.equal(peekModel(['--model']), undefined);
+	});
+});
+
+describe('peekCodexConfig', () => {
+	test('reads -c / --config entries across Clap spellings and stops at --', () => {
+		assert.equal(peekCodexConfig(['-c', 'model=gpt-5.6-sol'], 'model'), 'gpt-5.6-sol');
+		assert.equal(peekCodexConfig(['-c', 'model = "gpt-5.6-sol"'], 'model'), 'gpt-5.6-sol');
+		assert.equal(peekCodexConfig(['-cmodel=gpt-5.6-sol'], 'model'), 'gpt-5.6-sol');
+		assert.equal(peekCodexConfig(['-c=model=gpt-5.6-sol'], 'model'), 'gpt-5.6-sol');
+		assert.equal(peekCodexConfig(['--config', "model='gpt-5.6-sol'"], 'model'), 'gpt-5.6-sol');
+		assert.equal(peekCodexConfig(['--config=model=gpt-5.6-sol'], 'model'), 'gpt-5.6-sol');
+		assert.equal(peekCodexConfig(['-c', 'model_provider=claudia'], 'model'), undefined);
+		assert.equal(peekCodexConfig(['--', '-c', 'model=gpt-5.6-sol'], 'model'), undefined);
 	});
 });
 

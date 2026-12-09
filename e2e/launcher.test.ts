@@ -183,9 +183,17 @@ describe('claudia codex', () => {
 		assert.equal(capi.requests.length, requestsBefore);
 	});
 
-	test('claudia models prints sorted catalog IDs', async () => {
-		const { code, stdout, stderr } = await run(process.execPath, [CLI, 'models'], { cwd: workspace, env });
-		assert.equal(code, 0, stderr);
-		assert.deepEqual(stdout.trim().split(/\r?\n/), ['claude-mock', 'gpt-mock']);
+	test('claudia models lists all models, --codex filters to /responses, and unknown flags exit 2', async () => {
+		const all = await run(process.execPath, [CLI, 'models'], { cwd: workspace, env });
+		assert.equal(all.code, 0, all.stderr);
+		assert.deepEqual(all.stdout.trim().split(/\r?\n/), ['claude-mock', 'gpt-mock']);
+
+		const codexOnly = await run(process.execPath, [CLI, 'models', '--codex'], { cwd: workspace, env });
+		assert.equal(codexOnly.code, 0, codexOnly.stderr);
+		assert.deepEqual(codexOnly.stdout.trim().split(/\r?\n/), ['gpt-mock']);
+
+		const bad = await run(process.execPath, [CLI, 'models', '--bogus'], { cwd: workspace, env });
+		assert.equal(bad.code, 2);
+		assert.match(bad.stderr, /usage: claudia models/);
 	});
 });
