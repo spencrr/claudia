@@ -11,15 +11,11 @@ export interface Logger {
 
 const MAX_LINE_CHARS = 2_000;
 
-/**
- * Log lines include client- and model-controlled strings (model ids, tool
- * inputs, error messages). One line per entry, no control characters, bounded
- * length — so nothing a request carries can forge a line or drive the terminal.
- */
+// Strip newlines and control chars so request/model strings cannot forge log lines or escape sequences.
 export function sanitizeLogLine(message: string): string {
 	// eslint-disable-next-line no-control-regex
 	const flat = message.replace(/[\u0000-\u0008\u000A-\u001F\u007F-\u009F]/g, ' ');
-	return flat.length > MAX_LINE_CHARS ? `${flat.slice(0, MAX_LINE_CHARS)}…` : flat;
+	return flat.length > MAX_LINE_CHARS ? `${flat.slice(0, MAX_LINE_CHARS)}...` : flat;
 }
 
 export function createLogger(level: LogLevel, out: NodeJS.WritableStream = process.stderr): Logger {

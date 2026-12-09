@@ -9,19 +9,13 @@ import { createLogger } from './log.ts';
 import type { OpenAIModel } from './routes.ts';
 import { createServer } from './server.ts';
 
-/** The proxy a launched client talks to: reused if already running, otherwise private to the launcher. */
 export interface Proxy {
 	readonly url: string;
 	readonly apiKey: string | undefined;
 	close(): void;
 }
 
-/**
- * A claudia already listening on the configured address, or one started here
- * on an ephemeral loopback port. The private one lives exactly as long as the
- * launcher, which is why it is never bound to the shared port: a second
- * launcher must not adopt a server that disappears with the first.
- */
+// Reuse a running claudia on the configured port, or bind a private one to an ephemeral loopback port.
 export async function ensureProxy(config: Config, fetchFn = globalThis.fetch): Promise<Proxy> {
 	const host = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
 	const configured = `http://${host}:${config.port}`;
@@ -29,9 +23,9 @@ export async function ensureProxy(config: Config, fetchFn = globalThis.fetch): P
 	if (running) {
 		return { url: configured, apiKey: config.apiKey, close() { } };
 	}
-	const log = createLogger('error'); // the client owns the terminal; only failures may write to it
+	const log = createLogger('error');
 	const upstream = createUpstreamResolver(config, log);
-	await upstream.get(); // fail here, with a readable message, rather than inside the client's first request
+	await upstream.get();
 	const server = createServer({ config, upstream, log });
 	await new Promise<void>((resolve, reject) => {
 		server.once('error', reject);
@@ -47,12 +41,11 @@ export async function ensureProxy(config: Config, fetchFn = globalThis.fetch): P
 export async function fetchCatalog(proxy: Proxy, fetchFn = globalThis.fetch): Promise<OpenAIModel[]> {
 	const response = await fetchFn(`${proxy.url}/v1/models`, { headers: proxy.apiKey ? { authorization: `Bearer ${proxy.apiKey}` } : {} });
 	if (!response.ok) {
-		throw new Error(`${proxy.url}/v1/models answered HTTP ${response.status}${response.status === 401 ? ' (set CLAUDIA_API_KEY to the running server\'s key)' : ''}`);
+		throw new Error(`${proxy.url}/v1/models returned HTTP ${response.status}${response.status === 401 ? ' (set CLAUDIA_API_KEY)' : ''}`);
 	}
 	return ((await response.json()) as { data: OpenAIModel[] }).data;
 }
 
-/** `--model x`, `--model=x` or `-m x` from a client's own arguments; the launcher forwards them untouched. */
 export function peekModel(args: readonly string[]): string | undefined {
 	for (const [index, arg] of args.entries()) {
 		if (arg === '--model' || arg === '-m') {
@@ -65,7 +58,7 @@ export function peekModel(args: readonly string[]): string | undefined {
 	return undefined;
 }
 
-/** Claude Code resolves bare aliases (`sonnet`, `opus[1m]`, …) itself, so only concrete ids are checked. */
+// Bare Claude Code aliases (sonnet, opus[1m], ...) are resolved by Claude Code itself.
 const CLAUDE_ALIAS = /^[a-z]+(\[1m\])?$/;
 
 function pickHighest(models: readonly OpenAIModel[]): OpenAIModel | undefined {
@@ -83,20 +76,15 @@ export function defaultCodexModel(catalog: readonly OpenAIModel[]): OpenAIModel 
 	return pickHighest(usable.filter(m => m.id.startsWith('gpt-'))) ?? pickHighest(usable);
 }
 
-/**
- * Environment for Claude Code: point it at the proxy and do the README's
- * manual steps. Settings already present in `base` win, except the two that
- * define the proxy itself.
- */
 export function claudeEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readonly OpenAIModel[], model: string | undefined): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...base };
-	delete env.ANTHROPIC_API_KEY; // Claude Code would prefer it to the proxy token
+	delete env.ANTHROPIC_API_KEY;
 	env.ANTHROPIC_BASE_URL = proxy.url;
 	env.ANTHROPIC_AUTH_TOKEN = proxy.apiKey ?? 'unused';
-	env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ??= '1'; // update checks and telemetry would only hit the proxy's 404s
+	env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ??= '1';
 	const haiku = catalog.find(m => m.id.startsWith('claude-haiku'));
 	if (haiku) {
-		env.ANTHROPIC_DEFAULT_HAIKU_MODEL ??= haiku.id; // background tasks; Claude Code's own default is not in the catalog
+		env.ANTHROPIC_DEFAULT_HAIKU_MODEL ??= haiku.id;
 	}
 	let chosen = model ?? env.ANTHROPIC_MODEL;
 	if (!chosen) {
@@ -109,21 +97,17 @@ export function claudeEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readon
 	if (chosen && !CLAUDE_ALIAS.test(chosen)) {
 		const entry = catalog.find(m => normalizeModelId(m.id) === normalizeModelId(chosen));
 		if (!entry) {
-			// Names the source rather than echoing an environment value into the terminal.
-			throw new Error(`${model ? `--model ${model}` : 'ANTHROPIC_MODEL'} is not in the Copilot catalog. Available:\n  ${catalog.map(m => m.id).join('\n  ')}`);
+			// Name the env var rather than echoing its value.
+			throw new Error(`${model ? `--model ${model}` : 'ANTHROPIC_MODEL'} not found in catalog. Available:\n  ${catalog.map(m => m.id).join('\n  ')}`);
 		}
 		if (!chosen.startsWith('claude-') && entry.context_window) {
-			env.CLAUDE_CODE_MAX_CONTEXT_TOKENS ??= String(entry.context_window); // Claude Code assumes 200k for ids it does not know
+			env.CLAUDE_CODE_MAX_CONTEXT_TOKENS ??= String(entry.context_window);
 		}
 	}
 	return env;
 }
 
-/**
- * Codex learns about the proxy from `-c` overrides on each run, leaving
- * config.toml alone. Values stay unquoted (Codex falls back to a string when
- * a value is not TOML) so nothing needs shell quoting on Windows.
- */
+// Pass provider config via unquoted -c flags so config.toml is untouched and Windows .cmd shims need no quoting.
 export function codexArgs(proxy: Proxy, args: readonly string[], defaultModel?: string): string[] {
 	const overrides: Record<string, string> = {
 		'model_provider': 'claudia',
@@ -138,36 +122,33 @@ export function codexArgs(proxy: Proxy, args: readonly string[], defaultModel?: 
 	return [...Object.entries(overrides).flatMap(([key, value]) => ['-c', `${key}=${value}`]), ...args];
 }
 
-/** Codex only speaks the Responses API, so a model it is pointed at must answer there. */
 export function codexEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readonly OpenAIModel[], model: string | undefined): NodeJS.ProcessEnv {
 	if (model) {
 		const entry = catalog.find(m => normalizeModelId(m.id) === normalizeModelId(model));
 		if (!entry?.supported_endpoints.includes('/responses')) {
 			const usable = catalog.filter(m => m.supported_endpoints.includes('/responses')).map(m => m.id);
-			throw new Error(`--model ${model} ${entry ? 'does not answer on the Responses API, which is all Codex speaks' : 'is not in the Copilot catalog'}. Usable:\n  ${usable.join('\n  ')}`);
+			throw new Error(`--model ${model} ${entry ? 'does not support /responses' : 'not found in catalog'}. Usable:\n  ${usable.join('\n  ')}`);
 		}
 	}
-	return { ...base, OPENAI_API_KEY: proxy.apiKey ?? 'unused' }; // the provider's env_key; the proxy ignores it unless CLAUDIA_API_KEY is set
+	return { ...base, OPENAI_API_KEY: proxy.apiKey ?? 'unused' };
 }
 
-/** Hand the terminal to the client and resolve with its exit code. */
 export function runClient(command: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const file = process.platform === 'win32' ? findOnWindowsPath(command, env) : command;
 		if (!file) {
-			reject(new Error(`${command} is not on PATH`));
+			reject(new Error(`${command} not found on PATH`));
 			return;
 		}
-		// Batch shims (npm's claude.cmd) only run through cmd.exe, which needs the arguments pre-quoted.
 		const shell = /\.(cmd|bat)$/i.test(file);
 		const child = spawn(shell ? quoteForCmd(file) : file, shell ? args.map(quoteForCmd) : args, { stdio: 'inherit', env, shell });
-		child.once('error', (err: NodeJS.ErrnoException) => reject(err.code === 'ENOENT' ? new Error(`${command} is not on PATH`) : err));
-		// Only a process that actually started gets to report an exit code; a failed spawn may emit 'exit' too.
+		child.once('error', (err: NodeJS.ErrnoException) => reject(err.code === 'ENOENT' ? new Error(`${command} not found on PATH`) : err));
+		// Attach exit only after spawn succeeds so a failed spawn cannot race with the error handler.
 		child.once('spawn', () => child.once('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0))));
 	});
 }
 
-/** spawn() on Windows only finds .exe/.com on PATH; npm installs its shims as .cmd. */
+// spawn() on Windows skips .cmd shims on PATH; resolve via PATHEXT first.
 function findOnWindowsPath(command: string, env: NodeJS.ProcessEnv): string | undefined {
 	if (/[\\/]/.test(command)) {
 		return existsSync(command) ? command : undefined;
@@ -182,11 +163,10 @@ function findOnWindowsPath(command: string, env: NodeJS.ProcessEnv): string | un
 	return undefined;
 }
 
-// shortcut: MSVC argv quoting only; cmd.exe metacharacters (%, ^, &) inside an argument are not escaped.
+// shortcut: MSVC argv quoting only; cmd.exe metacharacters (%, ^, &) are not escaped.
 export function quoteForCmd(arg: string): string {
 	if (!/[\s"]/.test(arg)) {
 		return arg;
 	}
-	// Backslashes are literal except before a quote or the closing quote, where they must be doubled.
 	return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
 }

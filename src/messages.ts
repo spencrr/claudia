@@ -1,10 +1,3 @@
-/**
- * `POST /v1/messages` for every model in the catalog. Claude models pass
- * through to CAPI's native Anthropic endpoint; other vendors are translated to
- * the OpenAI surface CAPI serves them on. Anthropic's hosted `web_search` /
- * `web_fetch` tools, which CAPI rejects, are executed here instead.
- */
-
 import {
 	anthropicError,
 	collectMessage,
@@ -26,8 +19,6 @@ import { getCatalog, pickBackend, type Backend } from './catalog.ts';
 import { chatToEvents, responsesToEvents, toChatRequest, toResponsesRequest } from './openai.ts';
 import { passthrough, postUpstream, relayedHeaders, type ProxyContext, type ProxyRequest, type RouteHandler } from './proxy.ts';
 import { createWebTools, type WebTools } from './webtools.ts';
-
-// #region Backends
 
 class UpstreamError extends Error {
 	readonly status: number;
@@ -53,7 +44,6 @@ interface Call {
 	readonly signal: AbortSignal;
 }
 
-/** Issue the upstream request and, once it is known to be 2xx, hand back the translated event stream. */
 async function run(backend: Backend, call: Call): Promise<AsyncIterable<StreamEvent>> {
 	const { req, ctx, signal } = call;
 	const [path, body, translate] = backend === 'chat'
@@ -61,7 +51,7 @@ async function run(backend: Backend, call: Call): Promise<AsyncIterable<StreamEv
 		: backend === 'responses'
 			? ['/responses', toResponsesRequest(req), responsesToEvents] as const
 			: ['/v1/messages', { ...req, stream: true }, nativeToEvents] as const;
-	ctx.log.debug(`[${ctx.requestId}] → POST ${path} model=${req.model} backend=${backend}`);
+	ctx.log.debug(`[${ctx.requestId}] -> POST ${path} model=${req.model} backend=${backend}`);
 	const response = await postUpstream(ctx, path, JSON.stringify(body), backend === 'messages' ? call.headers : {}, signal);
 	if (!response.ok || !response.body) {
 		throw new UpstreamError(response.status, await response.text().catch(() => ''));
@@ -83,26 +73,20 @@ async function resolveBackend(ctx: ProxyContext, model: string, signal: AbortSig
 	try {
 		return pickBackend(model, await getCatalog(ctx, signal));
 	} catch (err) {
-		ctx.log.warn(`[${ctx.requestId}] model catalog unavailable (${err instanceof Error ? err.message : String(err)}); assuming Anthropic`);
+		ctx.log.warn(`[${ctx.requestId}] catalog unavailable (${err instanceof Error ? err.message : String(err)}); assuming Anthropic`);
 		return 'messages';
 	}
 }
 
-// #endregion
-
-// #region Hosted tools executed locally
-
 const HOSTED_TOOL_PREFIXES = ['web_search', 'web_fetch'] as const;
 type HostedKind = (typeof HOSTED_TOOL_PREFIXES)[number];
 const DEFAULT_MAX_USES = 5;
-/** Unconditional ceiling on model round-trips per request, whatever `max_uses` says. */
-const MAX_TOOL_ROUNDS = 10;
+const MAX_TOOL_ROUNDS = 10; // hard cap on model round-trips per request
 
 function hostedKind(tool: ServerTool): HostedKind | undefined {
 	return HOSTED_TOOL_PREFIXES.find(prefix => tool.type.startsWith(prefix));
 }
 
-/** What the client's tool definition allows: a call budget and, optionally, a domain policy the model cannot widen. */
 interface HostedPolicy {
 	readonly kind: HostedKind;
 	readonly maxUses: number;
@@ -117,7 +101,7 @@ function hostedPolicy(tool: ServerTool, kind: HostedKind): HostedPolicy {
 	const maxUses = tool.max_uses;
 	return {
 		kind,
-		// A non-integer `max_uses` must not become NaN: `round >= NaN` is never true.
+		// Guard against non-integer max_uses producing NaN and bypassing the limit.
 		maxUses: Number.isInteger(maxUses) && (maxUses as number) >= 0 ? (maxUses as number) : DEFAULT_MAX_USES,
 		allowedDomains: stringList(tool.allowed_domains),
 		blockedDomains: stringList(tool.blocked_domains),
@@ -139,13 +123,12 @@ function domainPermitted(url: string, policy: HostedPolicy): boolean {
 	return !policy.blockedDomains?.some(d => hostMatches(hostname, d));
 }
 
-/** The model may narrow the definition's domain policy, never widen it. */
+// Model may narrow tool-definition domain filters, never widen them.
 function effectiveSearchOptions(policy: HostedPolicy, input: Record<string, unknown>): { allowedDomains: string[] | undefined; blockedDomains: string[] | undefined } {
 	const modelAllowed = stringList(input.allowed_domains) ?? [];
 	const modelBlocked = stringList(input.blocked_domains) ?? [];
 	let allowedDomains: string[] | undefined = modelAllowed.length > 0 ? modelAllowed : undefined;
 	if (policy.allowedDomains?.length) {
-		// Keep only model domains inside the policy; if none survive, fall back to the policy itself.
 		const narrowed = modelAllowed.filter(d => policy.allowedDomains!.some(p => hostMatches(d.toLowerCase(), p)));
 		allowedDomains = narrowed.length > 0 ? narrowed : policy.allowedDomains;
 	}
@@ -153,7 +136,6 @@ function effectiveSearchOptions(policy: HostedPolicy, input: Record<string, unkn
 	return { allowedDomains, blockedDomains: blockedDomains.length > 0 ? blockedDomains : undefined };
 }
 
-/** The JSON-schema tool the model sees in place of the hosted one. */
 function asCustomTool(tool: ServerTool, kind: HostedKind): CustomTool {
 	return kind === 'web_search'
 		? {
@@ -208,7 +190,7 @@ async function execute(policy: HostedPolicy, call: ToolUseBlock, tools: WebTools
 		}
 		const url = String(call.input.url ?? '');
 		if (!domainPermitted(url, policy)) {
-			return refused(kind, call, 'url_not_allowed', `web_fetch refused: ${url} is outside the domains this tool is allowed to fetch.`);
+			return refused(kind, call, 'url_not_allowed', `web_fetch refused: ${url} is not in allowed domains`);
 		}
 		const page = await tools.fetchPage(url, signal);
 		return {
@@ -229,13 +211,6 @@ async function execute(policy: HostedPolicy, call: ToolUseBlock, tools: WebTools
 	}
 }
 
-/**
- * Run the model with hosted tools swapped for local ones, executing calls in
- * a bounded loop. Each tool's `max_uses` counts executed calls (a parallel
- * burst is not one use), and the round ceiling is unconditional. The final
- * message presents the work in Anthropic's hosted tool block shapes so
- * clients (Claude Code included) render it natively.
- */
 async function runWithHostedTools(backend: Backend, call: Call, hosted: ServerTool[], tools: WebTools): Promise<Message> {
 	const policies = new Map(hosted.map(tool => [tool.name, hostedPolicy(tool, hostedKind(tool)!)] as const));
 	const remaining = new Map([...policies].map(([name, policy]) => [name, policy.maxUses]));
@@ -262,7 +237,7 @@ async function runWithHostedTools(backend: Backend, call: Call, hosted: ServerTo
 			const left = remaining.get(toolCall.name)!;
 			let outcome: ToolOutcome;
 			if (left <= 0) {
-				outcome = refused(policy.kind, toolCall, 'max_uses_exceeded', `${toolCall.name} refused: this tool's max_uses budget is exhausted for this request.`);
+				outcome = refused(policy.kind, toolCall, 'max_uses_exceeded', `${toolCall.name} refused: max_uses exceeded`);
 			} else {
 				remaining.set(toolCall.name, left - 1);
 				call.ctx.log.info(`[${call.ctx.requestId}] ${policy.kind} ${JSON.stringify(toolCall.input)}`);
@@ -274,21 +249,14 @@ async function runWithHostedTools(backend: Backend, call: Call, hosted: ServerTo
 		}
 		const clientCalls = message.content.filter(block => block.type === 'tool_use' && !policies.has((block as ToolUseBlock).name));
 		if (clientCalls.length > 0) {
-			// The model also called a client tool, so the turn must end here: the client runs its
-			// tool, and the hosted results it needs travel in this message. Looping again would
-			// send the client's tool_use upstream without a result and fail with a 400.
+			// Return early when a round also calls a client tool; looping without its tool_result would 400 upstream.
 			return { ...message, content: [...executed, ...message.content.filter(block => !calls.includes(block as ToolUseBlock))], usage };
 		}
 		working = { ...working, messages: [...working.messages, { role: 'assistant', content: message.content }, { role: 'user', content: results }] };
 	}
 }
 
-// #endregion
-
-// #region Handlers
-
 export interface MessagesOptions {
-	/** Override the per-session web tools (tests). Defaults to GitHub web search + local fetch on the session's token. */
 	readonly webTools?: WebTools;
 }
 
@@ -324,7 +292,6 @@ export function createMessagesHandler({ webTools }: MessagesOptions = {}): Route
 	};
 }
 
-/** CAPI counts tokens for Claude only; other vendors get a size-based estimate. */
 export const countTokens: RouteHandler = async (request, ctx) => {
 	const parsed = await parseRequest(request);
 	if (parsed instanceof Response) {
@@ -364,5 +331,3 @@ function sseResponse(events: Iterable<StreamEvent> | AsyncIterable<StreamEvent>)
 	})());
 	return new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } });
 }
-
-// #endregion

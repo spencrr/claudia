@@ -2,17 +2,10 @@ import { getCatalog, type CapiModel } from './catalog.ts';
 import { countTokens, createMessagesHandler } from './messages.ts';
 import { passthrough, type ProxyContext, type ProxyRequest, type Route } from './proxy.ts';
 
-/**
- * The extension point: one line per API surface. CAPI speaks both the OpenAI
- * and Anthropic wire formats natively, so most routes are plain passthroughs;
- * `/messages` adds cross-vendor translation and local hosted tools.
- */
 export const routes: readonly Route[] = [
 	{ method: 'GET', path: '/models', handler: listModels },
-	// OpenAI
 	{ method: 'POST', path: '/chat/completions', handler: passthrough('/chat/completions') },
 	{ method: 'POST', path: '/responses', handler: passthrough('/responses') },
-	// Anthropic Messages API (Claude Code, Anthropic SDKs) for every catalog model.
 	{ method: 'POST', path: '/messages', handler: createMessagesHandler() },
 	{ method: 'POST', path: '/messages/count_tokens', handler: countTokens },
 ];
@@ -26,11 +19,8 @@ export interface OpenAIModel {
 	readonly object: 'model';
 	readonly created: number;
 	readonly owned_by: string;
-	/** Non-standard hint: CAPI paths this model answers on. Empty means `/chat/completions`. */
 	readonly supported_endpoints: readonly string[];
-	/** Non-standard: context window in tokens, when CAPI reports one (feeds `CLAUDE_CODE_MAX_CONTEXT_TOKENS`). */
 	readonly context_window?: number;
-	/** Non-standard: CAPI's output limit and feature flags, so clients can size requests and gate images. */
 	readonly max_output_tokens?: number;
 	readonly tool_calls?: boolean;
 	readonly vision?: boolean;

@@ -1,12 +1,4 @@
-/**
- * Minimal structural types for the Anthropic Messages API plus the helpers
- * every backend shares: SSE parsing, event serialization, and converting
- * between a stream of events and a complete message.
- */
-
 import { randomUUID } from 'node:crypto';
-
-// #region Types
 
 export interface TextBlock { type: 'text'; text: string; [key: string]: unknown }
 export interface ImageBlock { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } }
@@ -27,7 +19,6 @@ export interface WebFetchToolResultBlock {
 	| { type: 'web_fetch_result'; url: string; retrieved_at: string; content: { type: 'document'; title: string | null; source: { type: 'text'; media_type: 'text/plain'; data: string } } }
 	| { type: 'web_fetch_tool_result_error'; error_code: string };
 }
-/** Any block type we don't model explicitly (documents, redacted thinking, …). */
 export interface OtherBlock { type: string; [key: string]: unknown }
 
 export type ContentBlock =
@@ -37,7 +28,6 @@ export type ContentBlock =
 export interface InputMessage { role: 'user' | 'assistant'; content: string | ContentBlock[] }
 
 export interface CustomTool { name: string; description?: string; input_schema: Record<string, unknown>; type?: 'custom' | undefined; [key: string]: unknown }
-/** Anthropic-hosted tools (`web_search_20250305`, `text_editor_*`, …) are identified by a versioned `type`. */
 export interface ServerTool { type: string; name: string; max_uses?: number; [key: string]: unknown }
 export type Tool = CustomTool | ServerTool;
 
@@ -90,10 +80,6 @@ export type StreamEvent =
 	| { type: 'ping' }
 	| { type: 'error'; error: { type: string; message: string } };
 
-// #endregion
-
-// #region Helpers
-
 export function isServerTool(tool: Tool): tool is ServerTool {
 	return typeof tool.type === 'string' && tool.type !== 'custom';
 }
@@ -106,7 +92,6 @@ export function emptyMessage(model: string, id = newMessageId()): Message {
 	return { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } };
 }
 
-/** Flatten any `system` / tool-result content shape to plain text. */
 export function textOf(content: string | ContentBlock[] | undefined): string {
 	if (typeof content === 'string') {
 		return content;
@@ -128,14 +113,12 @@ export function anthropicError(status: number, message: string): Response {
 	return Response.json({ type: 'error', error: { type, message } }, { status });
 }
 
-/** Serialize one event as an SSE frame in the exact shape Anthropic emits. */
 export function formatSse(event: StreamEvent): string {
 	return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
 export interface SseFrame { event: string | undefined; data: string }
 
-/** Generic SSE reader: yields `{event, data}` per frame; multi-line `data:` is joined with `\n`. */
 export async function* parseSse(body: ReadableStream<Uint8Array>): AsyncGenerator<SseFrame> {
 	const decoder = new TextDecoder();
 	let buffer = '';
@@ -183,7 +166,6 @@ export async function* parseSse(body: ReadableStream<Uint8Array>): AsyncGenerato
 	}
 }
 
-/** Expand a complete message into the event sequence a streaming client expects. */
 export function messageToEvents(message: Message): StreamEvent[] {
 	const events: StreamEvent[] = [{
 		type: 'message_start',
@@ -198,7 +180,7 @@ export function messageToEvents(message: Message): StreamEvent[] {
 			events.push({ type: 'content_block_start', index, content_block: { ...tool, input: {} } });
 			events.push({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(tool.input) } });
 		} else {
-			// server_tool_use, web_search_tool_result, … arrive whole.
+			// Hosted tool blocks arrive whole in content_block_start.
 			events.push({ type: 'content_block_start', index, content_block: block });
 		}
 		events.push({ type: 'content_block_stop', index });
@@ -208,7 +190,6 @@ export function messageToEvents(message: Message): StreamEvent[] {
 	return events;
 }
 
-/** Fold a stream of events back into a complete message (the inverse of {@link messageToEvents}). */
 export async function collectMessage(events: AsyncIterable<StreamEvent>, model: string): Promise<Message> {
 	const message = emptyMessage(model);
 	const partialJson = new Map<number, string>();
@@ -266,5 +247,3 @@ export function parseJsonObject(text: string): Record<string, unknown> {
 		return { _raw: text };
 	}
 }
-
-// #endregion

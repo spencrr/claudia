@@ -36,7 +36,7 @@ describe('toOpenAIModelList', () => {
 		}
 	});
 
-	test('normalises vendor into owned_by and relays endpoint hints', () => {
+	test('normalizes vendor into owned_by and relays endpoint hints', () => {
 		const byId = Object.fromEntries(toOpenAIModelList(models).data.map(m => [m.id, m]));
 		assert.equal(byId['gpt-4.1']?.owned_by, 'azure-openai');
 		assert.deepEqual(byId['gpt-4.1']?.supported_endpoints, []);

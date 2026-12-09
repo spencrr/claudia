@@ -26,7 +26,7 @@ const request: MessagesRequest = {
 		{
 			role: 'user', content: [
 				{ type: 'tool_result', tool_use_id: 'call_1', content: [{ type: 'text', text: 'hello' }] },
-				{ type: 'text', text: 'Now summarise.' },
+				{ type: 'text', text: 'Now summarize.' },
 				{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
 			],
 		},
@@ -41,7 +41,7 @@ describe('toChatRequest', () => {
 			{ role: 'user', content: 'Open a.txt' },
 			{ role: 'assistant', content: 'Sure.', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'Read', arguments: '{"path":"a.txt"}' } }] },
 			{ role: 'tool', tool_call_id: 'call_1', content: 'hello' },
-			{ role: 'user', content: [{ type: 'text', text: 'Now summarise.' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] },
+			{ role: 'user', content: [{ type: 'text', text: 'Now summarize.' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] },
 		]);
 		assert.deepEqual(body.tools, [{ type: 'function', function: { name: 'Read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } }]);
 		assert.equal(body.tool_choice, 'required');
@@ -68,7 +68,7 @@ describe('toResponsesRequest', () => {
 			{ role: 'assistant', content: [{ type: 'output_text', text: 'Sure.' }] },
 			{ type: 'function_call', call_id: 'call_1', name: 'Read', arguments: '{"path":"a.txt"}' },
 			{ type: 'function_call_output', call_id: 'call_1', output: 'hello' },
-			{ role: 'user', content: [{ type: 'input_text', text: 'Now summarise.' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA' }] },
+			{ role: 'user', content: [{ type: 'input_text', text: 'Now summarize.' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA' }] },
 		]);
 		assert.deepEqual(body.tools, [{ type: 'function', name: 'Read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }]);
 		assert.equal(body.tool_choice, 'required');

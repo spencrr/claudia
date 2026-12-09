@@ -1,10 +1,3 @@
-/**
- * Anthropic Messages ⇄ OpenAI translation. Requests are converted whole;
- * responses are translated as streams of Anthropic events (non-streaming
- * callers fold them with `collectMessage`). Two targets, because CAPI serves
- * some vendors only on Chat Completions and others only on Responses.
- */
-
 import { randomUUID } from 'node:crypto';
 import {
 	emptyMessage,
@@ -23,14 +16,11 @@ import {
 	type Usage,
 } from './anthropic.ts';
 
-// #region Shared request pieces
-
 function systemText(req: MessagesRequest): string | undefined {
 	const text = textOf(req.system);
 	return text.length > 0 ? text : undefined;
 }
 
-/** Hosted Anthropic tools have no OpenAI equivalent; only JSON-schema tools cross over. */
 function customTools(req: MessagesRequest): CustomTool[] {
 	return (req.tools ?? []).filter((tool): tool is CustomTool => !isServerTool(tool));
 }
@@ -44,7 +34,6 @@ function imageUrl(block: ImageBlock): string {
 	return block.source.type === 'url' ? block.source.url : `data:${block.source.media_type};base64,${block.source.data}`;
 }
 
-/** History blocks produced by hosted tools (ours or Anthropic's) become plain text for other vendors. */
 function describeBlock(block: ContentBlock): string | undefined {
 	switch (block.type) {
 		case 'server_tool_use':
@@ -101,10 +90,6 @@ function finishToStopReason(finish: string | undefined, sawToolCall: boolean): S
 	}
 	return 'end_turn';
 }
-
-// #endregion
-
-// #region Chat Completions
 
 export function toChatRequest(req: MessagesRequest): Record<string, unknown> {
 	const messages: unknown[] = [];
@@ -262,11 +247,7 @@ export async function* chatToEvents(frames: AsyncIterable<SseFrame>, model: stri
 	yield { type: 'message_stop' };
 }
 
-// #endregion
-
-// #region Responses
-
-/** The Responses API rejects `max_output_tokens` below 16; Claude Code verifies a model switch with a `max_tokens: 1` probe. */
+// Responses API minimum is 16; Claude Code probes model switches with max_tokens: 1.
 const MIN_RESPONSES_OUTPUT_TOKENS = 16;
 
 export function toResponsesRequest(req: MessagesRequest): Record<string, unknown> {
@@ -332,7 +313,7 @@ export function toResponsesRequest(req: MessagesRequest): Record<string, unknown
 
 interface ResponsesEvent {
 	type: string;
-	/** Stable per output item. (`item_id` is not: CAPI re-encrypts it on every event.) */
+	// CAPI re-encrypts item_id on every event; only output_index is stable.
 	output_index?: number;
 	delta?: string;
 	item?: { id?: string; type?: string; call_id?: string; name?: string };
@@ -453,5 +434,3 @@ export async function* responsesToEvents(frames: AsyncIterable<SseFrame>, model:
 	yield { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage };
 	yield { type: 'message_stop' };
 }
-
-// #endregion

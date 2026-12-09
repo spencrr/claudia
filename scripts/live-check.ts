@@ -1,16 +1,4 @@
-/**
- * Live check against the real Copilot API through an in-process claudia.
- *
- * The test suites run against fakes that encode what we believe CAPI does;
- * the upstream contract itself (which models answer where, the Responses
- * minimum output tokens, stream shapes, the MCP search endpoint) can only be
- * checked live. Run it before a release or when something smells:
- *
- *   npm run check:live
- *
- * Uses the same token resolution as `npm start` and costs about eight
- * requests, several of them to premium models.
- */
+// Live smoke check against real CAPI (~8 requests, uses your Copilot token).
 import type { AddressInfo } from 'node:net';
 import { collectMessage, parseSse, textOf, type Message, type StreamEvent, type ToolUseBlock } from '../src/anthropic.ts';
 import { loadConfig } from '../src/config.ts';
@@ -31,22 +19,22 @@ let failures = 0;
 async function check(name: string, run: () => Promise<string>): Promise<void> {
 	const started = Date.now();
 	try {
-		console.log(`✔ ${name}: ${await run()} (${Date.now() - started}ms)`);
+		console.log(`ok   ${name}: ${await run()} (${Date.now() - started}ms)`);
 	} catch (err) {
 		failures++;
-		console.log(`✖ ${name}: ${err instanceof Error ? err.message : String(err)} (${Date.now() - started}ms)`);
+		console.log(`FAIL ${name}: ${err instanceof Error ? err.message : String(err)} (${Date.now() - started}ms)`);
 	}
 }
 
 async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamEvent> {
 	for await (const frame of parseSse(body)) {
-		if (frame.data !== '[DONE]') { // CAPI ends Anthropic streams with an OpenAI-style terminator
+		if (frame.data !== '[DONE]') { // CAPI ends Anthropic streams with [DONE]
 			yield JSON.parse(frame.data) as StreamEvent;
 		}
 	}
 }
 
-// Thinking models spend the output budget on reasoning first; 64 tokens leaves Gemini one visible token.
+// Thinking models draw from max_tokens first; 1024 leaves room for visible output.
 async function messages(body: Record<string, unknown>): Promise<Message> {
 	const response = await fetch(`${base}/v1/messages`, { method: 'POST', headers, body: JSON.stringify({ stream: true, max_tokens: 1024, ...body }) });
 	if (!response.ok || !response.body) {
@@ -58,7 +46,6 @@ async function messages(body: Record<string, unknown>): Promise<Message> {
 const { login, plan, apiUrl } = await upstream.get();
 console.log(`Copilot session: login=${login} plan=${plan} api=${apiUrl}\n`);
 
-// One representative per backend family, chosen from today's catalog so the check follows it.
 const { data: models } = await (await fetch(`${base}/v1/models`, { headers })).json() as { data: { id: string; supported_endpoints?: string[] }[] };
 const picks = {
 	messages: models.find(m => m.id.startsWith('claude-'))?.id,
@@ -72,10 +59,10 @@ const echoTool = { name: 'echo', description: 'Echo one word back.', input_schem
 for (const [backend, model] of Object.entries(picks)) {
 	if (!model) {
 		failures++;
-		console.log(`✖ ${backend}: no model in the catalog`);
+		console.log(`FAIL ${backend}: no model in catalog`);
 		continue;
 	}
-	await check(`${backend} · ${model} · streamed text`, async () => {
+	await check(`${backend} / ${model} / streamed text`, async () => {
 		const message = await messages({ model, messages: [{ role: 'user', content: 'Reply with exactly: PONG' }] });
 		const text = textOf(message.content).trim();
 		if (!/PONG/i.test(text) || !message.stop_reason || !message.usage.output_tokens) {
@@ -83,7 +70,7 @@ for (const [backend, model] of Object.entries(picks)) {
 		}
 		return `"${text}" stop_reason=${message.stop_reason} output_tokens=${message.usage.output_tokens}`;
 	});
-	await check(`${backend} · ${model} · forced tool call`, async () => {
+	await check(`${backend} / ${model} / forced tool call`, async () => {
 		const message = await messages({ model, tools: [echoTool], tool_choice: { type: 'tool', name: 'echo' }, messages: [{ role: 'user', content: 'Echo the word mango.' }] });
 		const call = message.content.find((block): block is ToolUseBlock => block.type === 'tool_use');
 		if (!call || message.stop_reason !== 'tool_use') {
@@ -94,8 +81,7 @@ for (const [backend, model] of Object.entries(picks)) {
 }
 
 if (picks.responses) {
-	// Claude Code verifies a `/model` switch with a one-token request; Responses rejects max_output_tokens < 16 unless clamped.
-	await check(`responses · ${picks.responses} · one-token probe`, async () => {
+	await check(`responses / ${picks.responses} / max_tokens=1 probe`, async () => {
 		const message = await messages({ model: picks.responses, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] });
 		return `stop_reason=${message.stop_reason}`;
 	});

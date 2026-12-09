@@ -12,17 +12,12 @@ const LAUNCHERS = {
 	codex: path.join(import.meta.dirname, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'),
 };
 
-/**
- * Put a client on PATH the way an install would, backed by its npm package's
- * Node launcher. The shim leaves a marker so the test can tell it ran, rather
- * than a copy that happens to be installed on the machine.
- */
+// Put a shim on PATH backed by the npm package launcher; writes a marker to prove it ran instead of a global binary.
 async function onPath(workspace: string, client: keyof typeof LAUNCHERS): Promise<{ bin: string; marker: string }> {
 	const bin = path.join(workspace, 'bin');
 	const marker = path.join(bin, `${client}-shim-ran`);
 	await mkdir(bin);
 	if (process.platform === 'win32') {
-		// A .cmd shim, like npm's: spawn() cannot run these without a shell.
 		await writeFile(path.join(bin, `${client}.cmd`), `@echo ran> "${marker}"\r\n@"${process.execPath}" "${LAUNCHERS[client]}" %*\r\n`);
 	} else {
 		const shim = path.join(bin, client);
@@ -59,12 +54,12 @@ describe('claudia claude', () => {
 		await rm(workspace, { recursive: true, force: true });
 	});
 
-	test('brings up a private proxy and hands the terminal to Claude Code with the model wired through', async () => {
+	test('starts a private proxy and runs Claude Code with --model', async () => {
 		const { code, stdout, stderr } = await run(process.execPath, [
 			CLI, 'claude', '--model', 'gpt-mock', '-p', `Read the file \`${note}\` and tell me the secret word.`, '--output-format', 'json', '--allowedTools', 'Read',
 		], { cwd: workspace, env });
 		assert.equal(code, 0, stderr);
-		assert.ok(existsSync(marker), 'the launcher did not run the claude found on PATH');
+		assert.ok(existsSync(marker), 'launcher did not invoke the PATH shim');
 		const result = JSON.parse(stdout) as { is_error: boolean; result: string };
 		assert.equal(result.is_error, false, stdout);
 		assert.match(result.result, /mango/);
@@ -84,11 +79,11 @@ describe('claudia claude', () => {
 		assert.ok(capi.requests.some(request => request.path === '/v1/messages' && request.body.model === 'claude-mock'));
 	});
 
-	test('refuses a model the catalog does not have before Claude Code starts', async () => {
+	test('rejects unknown models before starting Claude Code', async () => {
 		const requestsBefore = capi.requests.length;
 		const { code, stderr } = await run(process.execPath, [CLI, 'claude', '--model', 'gpt-7', '-p', 'hi'], { cwd: workspace, env });
 		assert.equal(code, 1);
-		assert.match(stderr, /not in the Copilot catalog[\s\S]*gpt-mock/);
+		assert.match(stderr, /not found in catalog[\s\S]*gpt-mock/);
 		assert.deepEqual(capi.requests.slice(requestsBefore).map(request => request.path), ['/models']);
 	});
 });
@@ -103,7 +98,7 @@ describe('claudia codex', () => {
 		capi = await startFakeCapi();
 		workspace = await mkdtemp(path.join(os.tmpdir(), 'claudia-e2e-'));
 		const codexHome = path.join(workspace, '.codex');
-		await mkdir(codexHome); // Codex refuses a CODEX_HOME that does not exist
+		await mkdir(codexHome); // Codex requires CODEX_HOME to exist
 		const shim = await onPath(workspace, 'codex');
 		marker = shim.marker;
 		env = cleanEnv({
@@ -119,16 +114,16 @@ describe('claudia codex', () => {
 		await rm(workspace, { recursive: true, force: true });
 	});
 
-	test('configures the provider on the command line and runs a turn through /responses', async () => {
+	test('passes provider overrides via -c and runs a turn through /responses', async () => {
 		const lastMessage = path.join(workspace, 'last-message.txt');
 		const { code, stderr } = await run(process.execPath, [
 			CLI, 'codex', 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', 'gpt-mock', '--output-last-message', lastMessage, 'Reply with exactly: PONG',
 		], { cwd: workspace, env });
 		assert.equal(code, 0, stderr);
-		assert.ok(existsSync(marker), 'the launcher did not run the codex found on PATH');
+		assert.ok(existsSync(marker), 'launcher did not invoke the PATH shim');
 		assert.match(await readFile(lastMessage, 'utf8'), /PONG/);
 		const turns = capi.requests.filter(request => request.body.model === 'gpt-mock');
-		assert.ok(turns.length >= 1, 'Codex never reached the fake CAPI');
+		assert.ok(turns.length >= 1, 'Codex never reached fake CAPI');
 		assert.deepEqual([...new Set(turns.map(request => request.path))], ['/responses']);
 	});
 
@@ -141,15 +136,15 @@ describe('claudia codex', () => {
 		assert.match(await readFile(lastMessage, 'utf8'), /PONG/);
 	});
 
-	test('refuses a model that does not answer on the Responses API before Codex starts', async () => {
+	test('rejects non-Responses models before starting Codex', async () => {
 		const requestsBefore = capi.requests.length;
 		const { code, stderr } = await run(process.execPath, [CLI, 'codex', 'exec', '-m', 'claude-mock', 'hi'], { cwd: workspace, env });
 		assert.equal(code, 1);
-		assert.match(stderr, /does not answer on the Responses API[\s\S]*gpt-mock/);
+		assert.match(stderr, /does not support \/responses[\s\S]*gpt-mock/);
 		assert.deepEqual(capi.requests.slice(requestsBefore).map(request => request.path), ['/models']);
 	});
 
-	test('claudia models prints the sorted catalog ids', async () => {
+	test('claudia models prints sorted catalog IDs', async () => {
 		const { code, stdout, stderr } = await run(process.execPath, [CLI, 'models'], { cwd: workspace, env });
 		assert.equal(code, 0, stderr);
 		assert.deepEqual(stdout.trim().split(/\r?\n/), ['claude-mock', 'gpt-mock']);

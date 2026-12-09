@@ -18,7 +18,6 @@ export interface FakeCapi {
 	close(): Promise<void>;
 }
 
-/** Two chat models: one Claude (verbatim passthrough), one Responses-only (translated). */
 const CATALOG = [
 	{ id: 'claude-mock', vendor: 'Anthropic', capabilities: { type: 'chat' } },
 	{ id: 'gpt-mock', vendor: 'OpenAI', capabilities: { type: 'chat' }, supported_endpoints: ['/responses'] },
@@ -26,12 +25,7 @@ const CATALOG = [
 
 type Turn = { tool: 'Read'; file_path: string } | { text: string };
 
-/**
- * The scripted model: a tool result gets echoed back, a user message asking to
- * "Read the file `…`" gets a Read call, anything else gets "PONG". Claude Code
- * wraps prompts in <system-reminder> blocks that contain backticks of their own,
- * hence the exact phrase.
- */
+// Match exact phrase so backticks in Claude Code's <system-reminder> blocks do not trigger Read.
 function script(userTexts: readonly string[], toolResults: readonly string[]): Turn {
 	if (toolResults.length > 0) {
 		return { text: `The file says: ${toolResults.join('\n')}` };
@@ -99,7 +93,7 @@ function responsesReply(turn: Turn): { frames: string; response: Record<string, 
 		: { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: turn.text, annotations: [] }] };
 	const usage = { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 15 };
 	let sequence = 0;
-	// Item ids differ on every event, as CAPI re-encrypts them; only output_index is stable.
+	// Vary item_id per event to mirror CAPI re-encryption; only output_index is stable.
 	const itemId = () => `item_${sequence}`;
 	const frames: string[] = [];
 	const push = (type: string, data: Record<string, unknown>) => {
@@ -121,7 +115,6 @@ function responsesReply(turn: Turn): { frames: string; response: Record<string, 
 	return { frames: frames.join(''), response };
 }
 
-/** A CAPI stand-in that plays the scripted model on both the Anthropic and the Responses surface. */
 export function startFakeCapi(): Promise<FakeCapi> {
 	const requests: RecordedRequest[] = [];
 	const json = (res: http.ServerResponse, body: unknown) => {
@@ -187,7 +180,6 @@ export function freePort(): Promise<number> {
 	});
 }
 
-/** Run the real `src/main.ts` against the fake CAPI; an explicit token skips `gh` and discovery. */
 export async function startClaudia(capiUrl: string): Promise<Claudia> {
 	const port = await freePort();
 	const child = spawn(process.execPath, ['src/main.ts'], {
@@ -226,7 +218,6 @@ export interface RunResult {
 	readonly stderr: string;
 }
 
-/** Run a CLI to completion, killing it (and failing) on timeout. */
 export function run(file: string, args: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number }): Promise<RunResult> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(file, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -246,7 +237,6 @@ export function run(file: string, args: readonly string[], options: { cwd: strin
 	});
 }
 
-/** The caller's shell may carry real Anthropic/OpenAI/CLI/claudia settings; keep them out of the processes under test. */
 export function cleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
 	const inherited = Object.entries(process.env).filter(([key]) => !/^(ANTHROPIC_|CLAUDE_|CLAUDIA_|OPENAI_|CODEX_)/i.test(key));
 	return { ...Object.fromEntries(inherited), ...overrides };

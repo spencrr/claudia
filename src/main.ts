@@ -8,13 +8,12 @@ const config = loadConfig();
 const log = createLogger(config.logLevel);
 const upstream = createUpstreamResolver(config, log);
 
-// Resolve the token and CAPI endpoint up front so misconfiguration fails fast.
 await upstream.get();
 
 const server = createServer({ config, upstream, log });
 server.once('error', (err: NodeJS.ErrnoException) => {
 	log.error(err.code === 'EADDRINUSE'
-		? `port ${config.port} on ${config.host} is already in use (another claudia?); set CLAUDIA_PORT to pick another`
+		? `port ${config.port} on ${config.host} is in use; set CLAUDIA_PORT to pick another`
 		: `failed to listen: ${err.message}`);
 	process.exit(1);
 });

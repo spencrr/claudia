@@ -6,19 +6,15 @@ import type { Logger } from './log.ts';
 
 const execFileAsync = promisify(execFile);
 
-/** Everything a request needs to reach Copilot: who we are and where CAPI lives. */
 export interface UpstreamSession {
 	readonly token: string;
-	/** CAPI base URL, e.g. `https://api.githubcopilot.com` — no trailing slash. */
 	readonly apiUrl: string;
 	readonly login: string | undefined;
 	readonly plan: string | undefined;
 }
 
 export interface UpstreamResolver {
-	/** Returns the cached session, (re)building it when missing or expired. */
 	get(): Promise<UpstreamSession>;
-	/** Drop the cache so the next `get()` re-resolves the token and endpoints. */
 	invalidate(): void;
 }
 
@@ -32,7 +28,6 @@ const DEFAULT_CAPI_URL = 'https://api.githubcopilot.com';
 const USER_API_VERSION = '2025-04-01';
 const SESSION_TTL_MS = 30 * 60 * 1000;
 
-/** `GITHUB_TOKEN` wins; otherwise borrow the token the GitHub CLI holds for `githubUser` (or its active account). */
 export async function resolveGitHubToken(config: Pick<Config, 'githubToken' | 'githubUser'>): Promise<string> {
 	if (config.githubToken) {
 		return validToken(config.githubToken, 'GITHUB_TOKEN');
@@ -40,31 +35,27 @@ export async function resolveGitHubToken(config: Pick<Config, 'githubToken' | 'g
 	const args = ['auth', 'token', ...(config.githubUser ? ['--user', config.githubUser] : [])];
 	let token = '';
 	try {
-		// Windows searches the spawn cwd before PATH; a gh.exe planted in an untrusted checkout must not win.
+		// Pin cwd to homedir so Windows does not resolve a local gh.exe from an untrusted directory.
 		const { stdout } = await execFileAsync('gh', args, { timeout: 10_000, windowsHide: true, cwd: homedir() });
 		token = stdout.trim();
 	} catch (err) {
 		throw new Error(`No GitHub token: set GITHUB_TOKEN or run \`gh auth login\` (${describe(err)})`);
 	}
 	if (!token) {
-		throw new Error(`No GitHub token: \`gh ${args.join(' ')}\` returned nothing; set GITHUB_TOKEN or run \`gh auth login\``);
+		throw new Error(`No GitHub token: \`gh ${args.join(' ')}\` returned nothing`);
 	}
 	return validToken(token, `gh ${args.join(' ')}`);
 }
 
-/** A token that is not a valid header value would make fetch throw with the token inside the message; refuse it here, without echoing it. */
+// Reject invalid header values before fetch throws with the token in its error message.
 function validToken(token: string, source: string): string {
 	// eslint-disable-next-line no-control-regex
 	if (!/^[\x21-\x7e]+$/.test(token)) {
-		throw new Error(`${source} is not a valid token (contains whitespace or control characters)`);
+		throw new Error(`${source} is not a valid token`);
 	}
 	return token;
 }
 
-/**
- * Builds a resolver that caches the session for {@link SESSION_TTL_MS} (CAPI
- * endpoints rarely move) and lets the server invalidate it on 401/403.
- */
 export function createUpstreamResolver(config: Config, log: Logger, deps: Partial<UpstreamDeps> = {}): UpstreamResolver {
 	const { fetch, resolveToken, now }: UpstreamDeps = {
 		fetch: globalThis.fetch,
@@ -78,7 +69,7 @@ export function createUpstreamResolver(config: Config, log: Logger, deps: Partia
 	const build = async (): Promise<UpstreamSession> => {
 		const token = await resolveToken(config);
 		if (config.capiUrl) {
-			log.info(`using CAPI URL override ${config.capiUrl}; skipping endpoint discovery`);
+			log.info(`using CAPI override ${config.capiUrl}`);
 			return { token, apiUrl: config.capiUrl, login: undefined, plan: undefined };
 		}
 		const session = await discover(config.githubApiUrl, token, fetch);
@@ -121,13 +112,12 @@ async function discover(githubApiUrl: string, token: string, fetch: typeof globa
 	});
 	if (!response.ok) {
 		const body = await response.text().catch(() => '');
-		throw new Error(`Copilot endpoint discovery failed: HTTP ${response.status} ${body.slice(0, 200)}`);
+		throw new Error(`Copilot discovery failed: HTTP ${response.status} ${body.slice(0, 200)}`);
 	}
 	const user = await response.json() as CopilotUserResponse;
 	return {
 		token,
-		// Discovery comes from GitHub, but the token goes wherever this says; hold it to the same rule as the overrides.
-		apiUrl: tokenDestination('discovered endpoints.api', user.endpoints?.api ?? DEFAULT_CAPI_URL),
+		apiUrl: tokenDestination('endpoints.api', user.endpoints?.api ?? DEFAULT_CAPI_URL),
 		login: user.login,
 		plan: user.copilot_plan,
 	};
