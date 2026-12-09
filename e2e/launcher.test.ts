@@ -79,6 +79,22 @@ describe('claudia claude', () => {
 		assert.ok(capi.requests.some(request => request.path === '/v1/messages' && request.body.model === 'claude-mock'));
 	});
 
+	test('overrides conflicting user settings.json via process-scoped --settings without modifying it', async () => {
+		const configDir = path.join(workspace, '.claude-conflict');
+		await mkdir(configDir);
+		const userSettingsFile = path.join(configDir, 'settings.json');
+		const original = JSON.stringify({ model: 'claude-fable-5-1', env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' } });
+		await writeFile(userSettingsFile, original);
+		const { code, stdout, stderr } = await run(process.execPath, [
+			CLI, 'claude', '-p', 'hi', '--output-format', 'json',
+		], { cwd: workspace, env: { ...env, CLAUDE_CONFIG_DIR: configDir } });
+		assert.equal(code, 0, stderr);
+		const result = JSON.parse(stdout) as { is_error: boolean; result: string };
+		assert.equal(result.is_error, false, stdout);
+		assert.match(result.result, /PONG/);
+		assert.equal(await readFile(userSettingsFile, 'utf8'), original, 'user settings.json must not be modified');
+	});
+
 	test('rejects unknown models before starting Claude Code', async () => {
 		const requestsBefore = capi.requests.length;
 		const { code, stderr } = await run(process.execPath, [CLI, 'claude', '--model', 'gpt-7', '-p', 'hi'], { cwd: workspace, env });
