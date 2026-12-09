@@ -1,6 +1,7 @@
 import { getCatalog, type CapiModel } from './catalog.ts';
+import { createChatCompletionsHandler } from './chat.ts';
 import { countTokens, createMessagesHandler } from './messages.ts';
-import { passthrough, peekModel, postUpstream, relayedHeaders, type ProxyContext, type ProxyRequest, type Route, type RouteHandler } from './proxy.ts';
+import { peekModel, postUpstream, relayedHeaders, type ProxyContext, type ProxyRequest, type Route, type RouteHandler } from './proxy.ts';
 
 const CODEX_AUTO_REVIEW_MODEL = 'codex-auto-review';
 
@@ -39,7 +40,7 @@ export function createResponsesHandler(): RouteHandler {
 
 export const routes: readonly Route[] = [
 	{ method: 'GET', path: '/models', handler: listModels },
-	{ method: 'POST', path: '/chat/completions', handler: passthrough('/chat/completions') },
+	{ method: 'POST', path: '/chat/completions', handler: createChatCompletionsHandler() },
 	{ method: 'POST', path: '/responses', handler: createResponsesHandler() },
 	{ method: 'POST', path: '/messages', handler: createMessagesHandler() },
 	{ method: 'POST', path: '/messages/count_tokens', handler: countTokens },

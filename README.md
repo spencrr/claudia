@@ -39,7 +39,7 @@ await client.chat.completions.create({ model: 'claude-sonnet-5.5', messages: [{ 
 | --- | --- |
 | `GET /`, `GET /health` | Unauthenticated health check (`Server: claudia`) |
 | `GET /v1/models` | Lists Copilot chat models in OpenAI format with `supported_endpoints`, `context_window`, `max_output_tokens`, `tool_calls`, `vision` |
-| `POST /v1/chat/completions` | Passthrough to `{api}/chat/completions` |
+| `POST /v1/chat/completions` | Chat-capable models pass through to `{api}/chat/completions`; Responses-only models translate to `{api}/responses` |
 | `POST /v1/responses` | Passthrough to `{api}/responses` |
 | `POST /v1/messages` | Claude models pass through to `{api}/v1/messages`; other vendors translate to `/responses` or `/chat/completions` per `supported_endpoints`. Hosted `web_search` and `web_fetch` run locally. |
 | `POST /v1/messages/count_tokens` | Passthrough for Claude; size estimate for other vendors |

@@ -50,6 +50,16 @@ export function pickBackend(modelId: string, catalog: readonly CapiModel[]): Bac
 	return model.supported_endpoints?.includes('/responses') ? 'responses' : 'chat';
 }
 
+// Models that advertise /responses without /chat/completions must be translated when called on /v1/chat/completions.
+export function supportsChatCompletions(modelId: string, catalog: readonly CapiModel[]): boolean {
+	const wanted = normalizeModelId(modelId);
+	const model = catalog.find(m => normalizeModelId(m.id) === wanted);
+	if (!model || !model.supported_endpoints?.length) {
+		return true;
+	}
+	return model.supported_endpoints.includes('/chat/completions') || !model.supported_endpoints.includes('/responses');
+}
+
 // claude-sonnet-5-5-20260101 -> claude-sonnet-5.5
 export function normalizeModelId(id: string): string {
 	return id.toLowerCase().replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)(?=$|-)/, '-$1.$2');
