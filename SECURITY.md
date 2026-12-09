@@ -14,4 +14,4 @@ Single-maintainer project; expect an acknowledgement within a week and fixes on 
 
 ## Supported versions
 
-Latest commit on `main`.
+Latest release and `main`.
