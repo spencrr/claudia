@@ -68,6 +68,21 @@ export function peekModel(args: readonly string[]): string | undefined {
 /** Claude Code resolves bare aliases (`sonnet`, `opus[1m]`, …) itself, so only concrete ids are checked. */
 const CLAUDE_ALIAS = /^[a-z]+(\[1m\])?$/;
 
+function pickHighest(models: readonly OpenAIModel[]): OpenAIModel | undefined {
+	return [...models].sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }))[0];
+}
+
+export function defaultClaudeModel(catalog: readonly OpenAIModel[]): OpenAIModel | undefined {
+	return pickHighest(catalog.filter(m => m.id.startsWith('claude-sonnet')))
+		?? pickHighest(catalog.filter(m => m.id.startsWith('claude-')))
+		?? pickHighest(catalog);
+}
+
+export function defaultCodexModel(catalog: readonly OpenAIModel[]): OpenAIModel | undefined {
+	const usable = catalog.filter(m => m.supported_endpoints.includes('/responses'));
+	return pickHighest(usable.filter(m => m.id.startsWith('gpt-'))) ?? pickHighest(usable);
+}
+
 /**
  * Environment for Claude Code: point it at the proxy and do the README's
  * manual steps. Settings already present in `base` win, except the two that
@@ -83,7 +98,14 @@ export function claudeEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readon
 	if (haiku) {
 		env.ANTHROPIC_DEFAULT_HAIKU_MODEL ??= haiku.id; // background tasks; Claude Code's own default is not in the catalog
 	}
-	const chosen = model ?? env.ANTHROPIC_MODEL;
+	let chosen = model ?? env.ANTHROPIC_MODEL;
+	if (!chosen) {
+		const fallback = defaultClaudeModel(catalog);
+		if (fallback) {
+			env.ANTHROPIC_MODEL = fallback.id;
+			chosen = fallback.id;
+		}
+	}
 	if (chosen && !CLAUDE_ALIAS.test(chosen)) {
 		const entry = catalog.find(m => normalizeModelId(m.id) === normalizeModelId(chosen));
 		if (!entry) {
@@ -102,8 +124,8 @@ export function claudeEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readon
  * config.toml alone. Values stay unquoted (Codex falls back to a string when
  * a value is not TOML) so nothing needs shell quoting on Windows.
  */
-export function codexArgs(proxy: Proxy, args: readonly string[]): string[] {
-	const overrides = {
+export function codexArgs(proxy: Proxy, args: readonly string[], defaultModel?: string): string[] {
+	const overrides: Record<string, string> = {
 		'model_provider': 'claudia',
 		'model_providers.claudia.name': 'claudia',
 		'model_providers.claudia.base_url': `${proxy.url}/v1`,
@@ -111,6 +133,7 @@ export function codexArgs(proxy: Proxy, args: readonly string[]): string[] {
 		'model_providers.claudia.env_key': 'OPENAI_API_KEY',
 		'model_providers.claudia.requires_openai_auth': 'false',
 		'model_providers.claudia.supports_websockets': 'false',
+		...(defaultModel ? { model: defaultModel } : {}),
 	};
 	return [...Object.entries(overrides).flatMap(([key, value]) => ['-c', `${key}=${value}`]), ...args];
 }
