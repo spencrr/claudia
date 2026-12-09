@@ -3,7 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
-import { claudeEnv, codexArgs, codexEnv, ensureProxy, fetchCatalog, peekModel, quoteForCmd, runClient, type Proxy } from '../src/launch.ts';
+import { claudeEnv, codexArgs, codexEnv, defaultClaudeModel, defaultCodexModel, ensureProxy, fetchCatalog, peekModel, quoteForCmd, runClient, type Proxy } from '../src/launch.ts';
 import type { OpenAIModel } from '../src/routes.ts';
 
 const model = (id: string, extra: Partial<OpenAIModel> = {}): OpenAIModel => ({ id, object: 'model', created: 0, owned_by: 'x', supported_endpoints: [], ...extra });
@@ -53,9 +53,38 @@ describe('claudeEnv', () => {
 		assert.equal(claudeEnv({}, proxy, [], undefined).ANTHROPIC_DEFAULT_HAIKU_MODEL, undefined);
 	});
 
+	test('auto-picks a default catalog model when neither --model nor ANTHROPIC_MODEL is set', () => {
+		const env = claudeEnv({}, proxy, [model('claude-sonnet-4.6'), model('claude-sonnet-5.5'), model('gpt-6-astra')], undefined);
+		assert.equal(env.ANTHROPIC_MODEL, 'claude-sonnet-5.5');
+
+		const nonClaude = claudeEnv({}, proxy, [model('gpt-6-astra', { context_window: 1_050_000 })], undefined);
+		assert.equal(nonClaude.ANTHROPIC_MODEL, 'gpt-6-astra');
+		assert.equal(nonClaude.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '1050000');
+	});
+
 	test('an unknown concrete id fails before the client starts, naming the source and listing what exists', () => {
 		assert.throws(() => claudeEnv({}, proxy, catalog, 'gpt-7'), /--model gpt-7 is not in the Copilot catalog[\s\S]*gpt-6-astra/);
 		assert.throws(() => claudeEnv({ ANTHROPIC_MODEL: 'gpt-7' }, proxy, catalog, undefined), /^Error: ANTHROPIC_MODEL is not in the Copilot catalog/);
+	});
+});
+
+describe('defaultClaudeModel / defaultCodexModel', () => {
+	test('picks highest claude-sonnet, falling back to claude then any model', () => {
+		assert.equal(defaultClaudeModel([model('claude-sonnet-4.6'), model('claude-sonnet-5.10'), model('claude-sonnet-5.2')])?.id, 'claude-sonnet-5.10');
+		assert.equal(defaultClaudeModel([model('claude-haiku-5.5'), model('gpt-6-astra')])?.id, 'claude-haiku-5.5');
+		assert.equal(defaultClaudeModel([model('gemini-4-argon')])?.id, 'gemini-4-argon');
+		assert.equal(defaultClaudeModel([]), undefined);
+	});
+
+	test('picks highest Responses-capable gpt model, falling back to any Responses model', () => {
+		assert.equal(defaultCodexModel([
+			model('gpt-5.3-codex', { supported_endpoints: ['/responses'] }),
+			model('gpt-6-astra', { supported_endpoints: ['/responses'] }),
+			model('grok-4.7', { supported_endpoints: ['/responses'] }),
+			model('gpt-4.1', { supported_endpoints: ['/chat/completions'] }),
+		])?.id, 'gpt-6-astra');
+		assert.equal(defaultCodexModel([model('grok-4.7', { supported_endpoints: ['/responses'] })])?.id, 'grok-4.7');
+		assert.equal(defaultCodexModel([model('claude-sonnet-5.5')]), undefined);
 	});
 });
 
@@ -68,6 +97,11 @@ describe('codexArgs / codexEnv', () => {
 		assert.ok(args.includes('model_providers.claudia.base_url=http://127.0.0.1:1/v1'));
 		assert.ok(args.includes('model_providers.claudia.wire_api=responses'));
 		assert.ok(!args.some(arg => arg.includes('"')));
+		assert.ok(!args.some(arg => arg.startsWith('model=')));
+
+		const withDefault = codexArgs(proxy, ['exec', 'hi'], 'gpt-5.6-sol');
+		assert.ok(withDefault.includes('model=gpt-5.6-sol'));
+		assert.deepEqual(withDefault.slice(-2), ['exec', 'hi']);
 	});
 
 	test('supplies the provider key and only lets Responses-capable models through', () => {

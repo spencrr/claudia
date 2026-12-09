@@ -73,6 +73,17 @@ describe('claudia claude', () => {
 		assert.deepEqual([...new Set(turns.map(request => request.path))], ['/responses']);
 	});
 
+	test('auto-picks a catalog model when --model is omitted', async () => {
+		const { code, stdout, stderr } = await run(process.execPath, [
+			CLI, 'claude', '-p', `Read the file \`${note}\` and tell me the secret word.`, '--output-format', 'json', '--allowedTools', 'Read',
+		], { cwd: workspace, env });
+		assert.equal(code, 0, stderr);
+		const result = JSON.parse(stdout) as { is_error: boolean; result: string };
+		assert.equal(result.is_error, false, stdout);
+		assert.match(result.result, /mango/);
+		assert.ok(capi.requests.some(request => request.path === '/v1/messages' && request.body.model === 'claude-mock'));
+	});
+
 	test('refuses a model the catalog does not have before Claude Code starts', async () => {
 		const requestsBefore = capi.requests.length;
 		const { code, stderr } = await run(process.execPath, [CLI, 'claude', '--model', 'gpt-7', '-p', 'hi'], { cwd: workspace, env });
@@ -121,11 +132,26 @@ describe('claudia codex', () => {
 		assert.deepEqual([...new Set(turns.map(request => request.path))], ['/responses']);
 	});
 
+	test('auto-picks a Responses model when -m is omitted', async () => {
+		const lastMessage = path.join(workspace, 'last-default.txt');
+		const { code, stderr } = await run(process.execPath, [
+			CLI, 'codex', 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-last-message', lastMessage, 'Reply with exactly: PONG',
+		], { cwd: workspace, env });
+		assert.equal(code, 0, stderr);
+		assert.match(await readFile(lastMessage, 'utf8'), /PONG/);
+	});
+
 	test('refuses a model that does not answer on the Responses API before Codex starts', async () => {
 		const requestsBefore = capi.requests.length;
 		const { code, stderr } = await run(process.execPath, [CLI, 'codex', 'exec', '-m', 'claude-mock', 'hi'], { cwd: workspace, env });
 		assert.equal(code, 1);
 		assert.match(stderr, /does not answer on the Responses API[\s\S]*gpt-mock/);
 		assert.deepEqual(capi.requests.slice(requestsBefore).map(request => request.path), ['/models']);
+	});
+
+	test('claudia models prints the sorted catalog ids', async () => {
+		const { code, stdout, stderr } = await run(process.execPath, [CLI, 'models'], { cwd: workspace, env });
+		assert.equal(code, 0, stderr);
+		assert.deepEqual(stdout.trim().split(/\r?\n/), ['claude-mock', 'gpt-mock']);
 	});
 });

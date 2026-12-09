@@ -8,9 +8,9 @@
  * otherwise runs one inside this process for as long as the client lives.
  */
 import { loadConfig } from './config.ts';
-import { claudeEnv, codexArgs, codexEnv, ensureProxy, fetchCatalog, peekModel, runClient } from './launch.ts';
+import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, peekModel, runClient } from './launch.ts';
 
-const USAGE = 'usage: claudia [serve | claude [args…] | codex [args…]]';
+const USAGE = 'usage: claudia [serve | claude [args...] | codex [args...] | models]';
 const [command = 'serve', ...args] = process.argv.slice(2);
 
 try {
@@ -18,6 +18,17 @@ try {
 		case 'serve':
 			await import('./main.ts');
 			break;
+		case 'models': {
+			const proxy = await ensureProxy(loadConfig());
+			try {
+				for (const model of await fetchCatalog(proxy)) {
+					console.log(model.id);
+				}
+			} finally {
+				proxy.close();
+			}
+			break;
+		}
 		case 'claude':
 		case 'codex': {
 			const proxy = await ensureProxy(loadConfig());
@@ -26,7 +37,7 @@ try {
 				const model = peekModel(args);
 				const [env, clientArgs] = command === 'claude'
 					? [claudeEnv(process.env, proxy, catalog, model), args]
-					: [codexEnv(process.env, proxy, catalog, model), codexArgs(proxy, args)];
+					: [codexEnv(process.env, proxy, catalog, model), codexArgs(proxy, args, model ? undefined : defaultCodexModel(catalog)?.id)];
 				process.on('SIGINT', () => { }); // Ctrl+C belongs to the client; we leave when it does
 				process.exitCode = await runClient(command, clientArgs, env);
 			} finally {
