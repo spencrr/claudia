@@ -11,7 +11,7 @@ const catalog = [model('claude-sonnet-5-5'), model('claude-haiku-4.5'), model('g
 const proxy: Proxy = { url: 'http://127.0.0.1:1', apiKey: undefined, close() { } };
 
 describe('peekModel', () => {
-	test('reads the client flag in its usual spellings and leaves the arguments alone', () => {
+	test('reads --model / -m without mutating args', () => {
 		assert.equal(peekModel(['--model', 'gpt-6-astra', '--continue']), 'gpt-6-astra');
 		assert.equal(peekModel(['-p', 'hi', '--model=gemini-4-argon']), 'gemini-4-argon');
 		assert.equal(peekModel(['-m', 'grok-4.7']), 'grok-4.7');
@@ -21,7 +21,7 @@ describe('peekModel', () => {
 });
 
 describe('claudeEnv', () => {
-	test('points Claude Code at the proxy and fills in the README defaults', () => {
+	test('sets proxy env vars and defaults', () => {
 		const env = claudeEnv({ PATH: '/bin', ANTHROPIC_API_KEY: 'sk-real' }, proxy, catalog, 'gpt-6-astra');
 		assert.equal(env.PATH, '/bin');
 		assert.equal(env.ANTHROPIC_API_KEY, undefined);
@@ -32,7 +32,7 @@ describe('claudeEnv', () => {
 		assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '1050000');
 	});
 
-	test('the user\'s own settings win, except the two that define the proxy', () => {
+	test('preserves caller env overrides except proxy URL and token', () => {
 		const base = {
 			ANTHROPIC_BASE_URL: 'http://elsewhere', ANTHROPIC_AUTH_TOKEN: 'old', ANTHROPIC_MODEL: 'gemini-4-argon',
 			ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-sonnet-5-5', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0', CLAUDE_CODE_MAX_CONTEXT_TOKENS: '42',
@@ -46,7 +46,7 @@ describe('claudeEnv', () => {
 		assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '42');
 	});
 
-	test('Claude ids and bare aliases need no context override; dated spellings still match', () => {
+	test('handles Claude IDs, dated spellings, and bare aliases', () => {
 		assert.equal(claudeEnv({}, proxy, catalog, 'claude-sonnet-5-5').CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined);
 		assert.equal(claudeEnv({}, proxy, catalog, 'claude-sonnet-5.5-20260101').ANTHROPIC_BASE_URL, proxy.url);
 		assert.equal(claudeEnv({}, proxy, catalog, 'opus[1m]').ANTHROPIC_BASE_URL, proxy.url);
@@ -62,9 +62,9 @@ describe('claudeEnv', () => {
 		assert.equal(nonClaude.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '1050000');
 	});
 
-	test('an unknown concrete id fails before the client starts, naming the source and listing what exists', () => {
-		assert.throws(() => claudeEnv({}, proxy, catalog, 'gpt-7'), /--model gpt-7 is not in the Copilot catalog[\s\S]*gpt-6-astra/);
-		assert.throws(() => claudeEnv({ ANTHROPIC_MODEL: 'gpt-7' }, proxy, catalog, undefined), /^Error: ANTHROPIC_MODEL is not in the Copilot catalog/);
+	test('rejects unknown concrete model IDs without echoing env values', () => {
+		assert.throws(() => claudeEnv({}, proxy, catalog, 'gpt-7'), /--model gpt-7 not found in catalog[\s\S]*gpt-6-astra/);
+		assert.throws(() => claudeEnv({ ANTHROPIC_MODEL: 'gpt-7' }, proxy, catalog, undefined), /^Error: ANTHROPIC_MODEL not found in catalog/);
 	});
 });
 
@@ -91,7 +91,7 @@ describe('defaultClaudeModel / defaultCodexModel', () => {
 describe('codexArgs / codexEnv', () => {
 	const responsesCatalog = [...catalog, model('gpt-5.6-sol', { supported_endpoints: ['/responses'] })];
 
-	test('prepends the provider overrides, unquoted, and forwards the arguments', () => {
+	test('prepends unquoted provider overrides and forwards args', () => {
 		const args = codexArgs(proxy, ['exec', '-m', 'gpt-5.6-sol', 'hi']);
 		assert.deepEqual(args.slice(-4), ['exec', '-m', 'gpt-5.6-sol', 'hi']);
 		assert.ok(args.includes('model_providers.claudia.base_url=http://127.0.0.1:1/v1'));
@@ -104,16 +104,16 @@ describe('codexArgs / codexEnv', () => {
 		assert.deepEqual(withDefault.slice(-2), ['exec', 'hi']);
 	});
 
-	test('supplies the provider key and only lets Responses-capable models through', () => {
+	test('sets OPENAI_API_KEY and rejects non-Responses models', () => {
 		assert.equal(codexEnv({ OPENAI_API_KEY: 'sk-real' }, proxy, responsesCatalog, 'gpt-5.6-sol').OPENAI_API_KEY, 'unused');
 		assert.equal(codexEnv({}, { ...proxy, apiKey: 'k' }, responsesCatalog, undefined).OPENAI_API_KEY, 'k');
-		assert.throws(() => codexEnv({}, proxy, responsesCatalog, 'claude-sonnet-5-5'), /does not answer on the Responses API[\s\S]*gpt-5\.6-sol/);
-		assert.throws(() => codexEnv({}, proxy, responsesCatalog, 'gpt-7'), /is not in the Copilot catalog[\s\S]*gpt-5\.6-sol/);
+		assert.throws(() => codexEnv({}, proxy, responsesCatalog, 'claude-sonnet-5-5'), /does not support \/responses[\s\S]*gpt-5\.6-sol/);
+		assert.throws(() => codexEnv({}, proxy, responsesCatalog, 'gpt-7'), /not found in catalog[\s\S]*gpt-5\.6-sol/);
 	});
 });
 
 describe('quoteForCmd', () => {
-	test('follows MSVC argv rules: quotes only when needed, doubles backslashes before quotes and at the end', () => {
+	test('applies MSVC argv quoting rules', () => {
 		assert.equal(quoteForCmd('plain'), 'plain');
 		assert.equal(quoteForCmd('C:\\Users\\x\\note.txt'), 'C:\\Users\\x\\note.txt');
 		assert.equal(quoteForCmd('two words'), '"two words"');
@@ -124,34 +124,34 @@ describe('quoteForCmd', () => {
 });
 
 describe('ensureProxy', () => {
-	let stranger: http.Server;
+	let otherServer: http.Server;
 	let running: http.Server;
-	let strangerPort: number;
+	let otherPort: number;
 	let runningPort: number;
 
 	before(async () => {
-		stranger = http.createServer((_, res) => res.end('ok'));
+		otherServer = http.createServer((_, res) => res.end('ok'));
 		running = http.createServer((_, res) => { res.setHeader('Server', 'claudia'); res.end('ok'); });
-		await Promise.all([stranger, running].map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
-		strangerPort = (stranger.address() as AddressInfo).port;
+		await Promise.all([otherServer, running].map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
+		otherPort = (otherServer.address() as AddressInfo).port;
 		runningPort = (running.address() as AddressInfo).port;
 	});
-	after(() => { stranger.close(); running.close(); });
+	after(() => { otherServer.close(); running.close(); });
 
-	test('reuses a claudia that is already listening on the configured port', async () => {
+	test('reuses a running claudia on the configured port', async () => {
 		const found = await ensureProxy(loadConfig({ GITHUB_TOKEN: 'gho_x', CLAUDIA_PORT: String(runningPort), CLAUDIA_API_KEY: 'k' }));
 		assert.equal(found.url, `http://127.0.0.1:${runningPort}`);
 		assert.equal(found.apiKey, 'k');
 		found.close();
 	});
 
-	test('does not adopt a stranger on the port: starts a private server instead and serves the catalog', async () => {
+	test('ignores non-claudia servers on the configured port and starts a private proxy', async () => {
 		const capi = http.createServer((_, res) => res.end(JSON.stringify({ data: [{ id: 'claude-x', capabilities: { type: 'chat' } }] })));
 		await new Promise<void>(resolve => capi.listen(0, '127.0.0.1', resolve));
 		const capiUrl = `http://127.0.0.1:${(capi.address() as AddressInfo).port}`;
-		const own = await ensureProxy(loadConfig({ GITHUB_TOKEN: 'gho_x', CLAUDIA_PORT: String(strangerPort), CLAUDIA_CAPI_URL: capiUrl }));
+		const own = await ensureProxy(loadConfig({ GITHUB_TOKEN: 'gho_x', CLAUDIA_PORT: String(otherPort), CLAUDIA_CAPI_URL: capiUrl }));
 		try {
-			assert.notEqual(new URL(own.url).port, String(strangerPort));
+			assert.notEqual(new URL(own.url).port, String(otherPort));
 			assert.deepEqual((await fetchCatalog(own)).map(m => m.id), ['claude-x']);
 			assert.equal((await fetch(`${own.url}/health`)).headers.get('server'), 'claudia');
 		} finally {
@@ -162,8 +162,8 @@ describe('ensureProxy', () => {
 });
 
 describe('runClient', () => {
-	test('hands back the client\'s exit code and names a missing executable', async () => {
+	test('returns client exit code and reports missing executables', async () => {
 		assert.equal(await runClient(process.execPath, ['-e', 'process.exit(3)'], process.env), 3);
-		await assert.rejects(runClient('claudia-no-such-client', [], process.env), /is not on PATH/);
+		await assert.rejects(runClient('claudia-no-such-client', [], process.env), /not found on PATH/);
 	});
 });

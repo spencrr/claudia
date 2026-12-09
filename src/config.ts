@@ -1,24 +1,13 @@
 import { LOG_LEVELS, type LogLevel } from './log.ts';
 
 export interface Config {
-	/** Interface to bind. Anything other than loopback requires `apiKey`. */
 	readonly host: string;
 	readonly port: number;
-	/** When set, clients must send `Authorization: Bearer <apiKey>`. */
 	readonly apiKey: string | undefined;
-	/** GitHub OAuth token. When unset, resolved from `gh auth token`. */
 	readonly githubToken: string | undefined;
-	/** `gh` account to borrow the token from (`gh auth token -u <user>`); defaults to the active one. */
 	readonly githubUser: string | undefined;
-	/** GitHub REST API base used for Copilot endpoint discovery. */
 	readonly githubApiUrl: string;
-	/** Skip discovery and send every upstream call to this base URL (debug/testing). */
 	readonly capiUrl: string | undefined;
-	/**
-	 * `Copilot-Integration-Id` sent upstream. CAPI gates part of the catalog on
-	 * it (e.g. `gpt-5.6-sol-fast`, Gemini) — without it those models 400.
-	 * `undefined` omits the header.
-	 */
 	readonly integrationId: string | undefined;
 	readonly logLevel: LogLevel;
 }
@@ -36,7 +25,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		logLevel: parseLogLevel(env.CLAUDIA_LOG_LEVEL || 'info'),
 	};
 	if (!isLoopback(config.host) && !config.apiKey) {
-		throw new Error(`CLAUDIA_HOST=${config.host} is not loopback; set CLAUDIA_API_KEY to protect your Copilot credits`);
+		throw new Error(`CLAUDIA_HOST=${config.host} is non-loopback; set CLAUDIA_API_KEY`);
 	}
 	return config;
 }
@@ -49,7 +38,7 @@ export function isLoopback(host: string): boolean {
 function parsePort(value: string): number {
 	const port = Number(value);
 	if (!Number.isInteger(port) || port < 1 || port > 65535) {
-		throw new Error(`CLAUDIA_PORT must be an integer in 1..65535, got "${value}"`);
+		throw new Error(`CLAUDIA_PORT must be 1..65535, got "${value}"`);
 	}
 	return port;
 }
@@ -61,7 +50,7 @@ function parseLogLevel(value: string): LogLevel {
 	return value as LogLevel;
 }
 
-/** Defaults to what the Copilot Chat extension sends; `none` opts out of the header entirely. */
+// CAPI gates part of the model catalog on Copilot-Integration-Id; 'none' omits it.
 function parseIntegrationId(value: string | undefined): string | undefined {
 	if (value === undefined || value === '') {
 		return 'vscode-chat';
@@ -69,11 +58,7 @@ function parseIntegrationId(value: string | undefined): string | undefined {
 	return value === 'none' ? undefined : value;
 }
 
-/**
- * A base URL the Copilot token will be sent to. Must be `https:`; plain
- * `http:` is allowed only for loopback hosts (local test doubles), so a
- * mistyped override cannot put the token on the wire in clear text.
- */
+// Restricts destinations receiving the Copilot token to HTTPS (plain HTTP on loopback only).
 export function tokenDestination(name: string, value: string): string {
 	let url: URL;
 	try {
@@ -82,10 +67,10 @@ export function tokenDestination(name: string, value: string): string {
 		throw new Error(`${name} must be an absolute URL, got "${value}"`);
 	}
 	if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname))) {
-		throw new Error(`${name} must use https (http is allowed for loopback only): ${value}`);
+		throw new Error(`${name} must use https (http allowed for loopback only): ${value}`);
 	}
 	if (url.username || url.password || url.search || url.hash) {
-		throw new Error(`${name} must not carry credentials, a query or a fragment: ${value}`);
+		throw new Error(`${name} must not include credentials, query, or fragment: ${value}`);
 	}
 	return url.origin + url.pathname.replace(/\/+$/, '');
 }

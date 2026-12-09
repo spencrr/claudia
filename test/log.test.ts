@@ -4,14 +4,14 @@ import { Writable } from 'node:stream';
 import { createLogger, sanitizeLogLine } from '../src/log.ts';
 
 describe('sanitizeLogLine', () => {
-	test('flattens newlines and control characters so a request cannot forge a line or drive the terminal', () => {
+	test('flattens newlines and control characters', () => {
 		assert.equal(sanitizeLogLine('model=x\n2026-01-01T00:00:00Z error forged\u001b[31m!'), 'model=x 2026-01-01T00:00:00Z error forged [31m!');
 		assert.equal(sanitizeLogLine('tab\tok'), 'tab\tok', 'tabs are kept');
 	});
-	test('bounds the line length', () => {
+	test('truncates long lines', () => {
 		const line = sanitizeLogLine('x'.repeat(5000));
-		assert.equal(line.length, 2001);
-		assert.ok(line.endsWith('…'));
+		assert.equal(line.length, 2003);
+		assert.ok(line.endsWith('...'));
 	});
 });
 

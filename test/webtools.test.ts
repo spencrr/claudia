@@ -34,7 +34,7 @@ const twoResults = {
 };
 
 describe('parseGitHubSearch', () => {
-	test('unwraps an SSE frame and normalises items', () => {
+	test('unwraps an SSE frame and normalizes items', () => {
 		const results = parseGitHubSearch(`event: message\ndata: ${JSON.stringify(mcpResult(twoResults))}\n\n`);
 		assert.equal(results.length, 2);
 		assert.deepEqual(results[0], { title: 'Node.js — Releases', url: 'https://nodejs.org/en/about/previous-releases', snippet: 'Release schedule and more', pageAge: '03/11/2026 00:00:00' });
@@ -109,24 +109,23 @@ describe('isPublicAddress', () => {
 			assert.equal(isPublicAddress(ip), true, ip);
 		}
 	});
-	test('agrees with how new URL() spells bracketed literals', () => {
+	test('matches URL parser spelling for bracketed literals', () => {
 		for (const literal of ['[::ffff:127.0.0.1]', '[::ffff:169.254.169.254]', '[0:0:0:0:0:ffff:7f00:1]', '[::1]']) {
 			const hostname = new URL(`http://${literal}/`).hostname.replace(/^\[|\]$/g, '');
-			assert.equal(isPublicAddress(hostname), false, `${literal} → ${hostname}`);
+			assert.equal(isPublicAddress(hostname), false, `${literal} -> ${hostname}`);
 		}
 	});
 });
 
 describe('createWebTools().fetchPage', () => {
 	const resolving = (table: Record<string, string[]>) => async (host: string) => table[host] ?? [];
-	/** Fake transport recording the (url, pinned address) of every hop. */
 	function fakeRequest(respond: (url: URL) => Response) {
 		const hops: { url: string; address: string }[] = [];
 		const request: PinnedRequest = async (url, address) => { hops.push({ url: url.href, address }); return respond(url); };
 		return { request, hops };
 	}
 
-	test('refuses non-http, credentialed, dotless, localhost and private-resolving targets before any request', async () => {
+	test('rejects non-http, credentialed, dotless, localhost, and private targets', async () => {
 		const { request, hops } = fakeRequest(() => new Response('should not be reached'));
 		const tools = createWebTools({ apiUrl: 'x', token: 't', request, resolve: resolving({ 'internal.corp.example': ['10.0.0.5'], 'gone.example': [] }) });
 		for (const [url, pattern] of [
@@ -166,8 +165,7 @@ describe('createWebTools().fetchPage', () => {
 		assert.equal(page.text.includes('\u0007'), false);
 	});
 
-	test('a rebinding resolver cannot redirect the connection: the pinned address is the vetted one', async () => {
-		// First answer (vetting) is public; a second lookup would return loopback. There is no second lookup.
+	test('pins the connection to the vetted IP against DNS rebinding', async () => {
 		const answers = [['93.184.216.34'], ['127.0.0.1']];
 		const { request, hops } = fakeRequest(() => new Response('ok'));
 		const tools = createWebTools({ apiUrl: 'x', token: 't', request, resolve: async () => answers.shift() ?? ['127.0.0.1'] });
@@ -175,22 +173,22 @@ describe('createWebTools().fetchPage', () => {
 		assert.deepEqual(hops.map(h => h.address), ['93.184.216.34']);
 	});
 
-	test('follows redirects hop by hop, re-vetting each, and refuses one that lands on a private address', async () => {
+	test('re-vets every redirect hop and blocks private targets', async () => {
 		const { request, hops } = fakeRequest(url => url.hostname === 'public.example'
 			? new Response(null, { status: 302, headers: { Location: 'http://169.254.169.254/latest/' } })
 			: new Response('nope'));
 		const tools = createWebTools({ apiUrl: 'x', token: 't', request, resolve: resolving({ 'public.example': ['93.184.216.34'] }) });
 		await assert.rejects(tools.fetchPage('https://public.example/start'), /private address/);
-		assert.equal(hops.length, 1, 'the private hop is never requested');
+		assert.equal(hops.length, 1);
 	});
 
-	test('gives up after too many redirects', async () => {
+	test('stops after max redirects', async () => {
 		const { request } = fakeRequest(url => new Response(null, { status: 301, headers: { Location: url.href + 'x' } }));
 		const tools = createWebTools({ apiUrl: 'x', token: 't', request, resolve: resolving({ 'public.example': ['93.184.216.34'] }) });
 		await assert.rejects(tools.fetchPage('https://public.example/'), /too many redirects/);
 	});
 
-	test('an aborted signal cancels a slow DNS lookup instead of waiting it out', async () => {
+	test('aborts slow DNS lookups when signal fires', async () => {
 		const { request } = fakeRequest(() => new Response('ok'));
 		const tools = createWebTools({ apiUrl: 'x', token: 't', request, resolve: () => new Promise(() => { /* never resolves */ }) });
 		const controller = new AbortController();

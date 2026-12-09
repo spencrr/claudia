@@ -4,14 +4,11 @@ import type { Logger } from './log.ts';
 
 export const VERSION = '0.2.0';
 
-/** Inbound request, already decoupled from Node's `http` so handlers are unit-testable. */
 export interface ProxyRequest {
 	readonly method: string;
-	/** Path with any leading `/v1` already stripped, e.g. `/chat/completions`. */
 	readonly path: string;
 	readonly headers: Headers;
 	readonly body: () => Promise<string>;
-	/** Aborts when the client disconnects. */
 	readonly signal: AbortSignal;
 }
 
@@ -31,10 +28,6 @@ export interface Route {
 	readonly handler: RouteHandler;
 }
 
-/**
- * Headers for every upstream call. Only `Authorization` is required by CAPI;
- * the rest identify this client and pin the API version.
- */
 export function upstreamHeaders(ctx: ProxyContext): Record<string, string> {
 	const headers: Record<string, string> = {
 		'Authorization': `Bearer ${ctx.session.token}`,
@@ -49,7 +42,6 @@ export function upstreamHeaders(ctx: ProxyContext): Record<string, string> {
 	return headers;
 }
 
-/** POST a JSON body to `${apiUrl}${path}` with the standard headers. */
 export function postUpstream(ctx: ProxyContext, path: string, body: string, extraHeaders: Record<string, string> = {}, signal?: AbortSignal): Promise<Response> {
 	return ctx.fetch(`${ctx.session.apiUrl}${path}`, {
 		method: 'POST',
@@ -59,7 +51,6 @@ export function postUpstream(ctx: ProxyContext, path: string, body: string, extr
 	});
 }
 
-/** Inbound headers relayed upstream. Anthropic clients version and feature-gate requests through these. */
 export const RELAYED_REQUEST_HEADERS = ['anthropic-version', 'anthropic-beta'];
 
 export function relayedHeaders(headers: Headers): Record<string, string> {
@@ -73,11 +64,10 @@ export function relayedHeaders(headers: Headers): Record<string, string> {
 	return out;
 }
 
-/** Forward the JSON body byte-for-byte to `${apiUrl}${upstreamPath}`, returning CAPI's response as-is. */
 export function passthrough(upstreamPath: string): RouteHandler {
 	return async (request, ctx) => {
 		const body = await request.body();
-		ctx.log.debug(`[${ctx.requestId}] → POST ${upstreamPath} model=${peekModel(body) ?? '?'}`);
+		ctx.log.debug(`[${ctx.requestId}] -> POST ${upstreamPath} model=${peekModel(body) ?? '?'}`);
 		return postUpstream(ctx, upstreamPath, body, relayedHeaders(request.headers), request.signal);
 	};
 }

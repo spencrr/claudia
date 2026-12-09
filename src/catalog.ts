@@ -1,6 +1,5 @@
 import { upstreamHeaders, type ProxyContext } from './proxy.ts';
 
-/** Subset of CAPI's `/models` entry we rely on. */
 export interface CapiModel {
 	readonly id: string;
 	readonly name?: string;
@@ -14,13 +13,11 @@ export interface CapiModel {
 	readonly supported_endpoints?: readonly string[];
 }
 
-/** Which CAPI surface a model answers on; CAPI does not translate between them. */
 export type Backend = 'messages' | 'chat' | 'responses';
 
 const CATALOG_TTL_MS = 30 * 60 * 1000;
 const cache = new Map<string, { models: CapiModel[]; expiresAt: number }>();
 
-/** CAPI's model list for the session's endpoint, cached per API URL. */
 export async function getCatalog(ctx: ProxyContext, signal?: AbortSignal): Promise<CapiModel[]> {
 	const key = ctx.session.apiUrl;
 	const cached = cache.get(key);
@@ -40,12 +37,7 @@ export function clearCatalogCache(): void {
 	cache.clear();
 }
 
-/**
- * Pick the backend for a model. Claude models (and anything unknown) go to the
- * native Anthropic endpoint so CAPI's own error surfaces for bad IDs; other
- * vendors route by their advertised endpoints, where an empty list means
- * legacy `/chat/completions`.
- */
+// Empty supported_endpoints means legacy /chat/completions; unknown models fall through to /v1/messages.
 export function pickBackend(modelId: string, catalog: readonly CapiModel[]): Backend {
 	const wanted = normalizeModelId(modelId);
 	const model = catalog.find(m => normalizeModelId(m.id) === wanted);
@@ -58,7 +50,7 @@ export function pickBackend(modelId: string, catalog: readonly CapiModel[]): Bac
 	return model.supported_endpoints?.includes('/responses') ? 'responses' : 'chat';
 }
 
-/** `claude-sonnet-5-5-20260101` and `claude-sonnet-5.5` compare equal: drop date suffixes, dot the minor version. */
+// claude-sonnet-5-5-20260101 -> claude-sonnet-5.5
 export function normalizeModelId(id: string): string {
 	return id.toLowerCase().replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)(?=$|-)/, '-$1.$2');
 }

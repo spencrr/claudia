@@ -24,12 +24,6 @@ const sse = (res: http.ServerResponse, events: (object | string)[]) => {
 	res.end();
 };
 
-/**
- * Fake CAPI. Every surface answers with a tool call when the latest user turn
- * mentions "weather" and no tool result has been supplied yet, otherwise with
- * text. `/v1/messages` additionally plays along with the local `web_search`
- * tool so the hosted-tool loop can be exercised against the native backend.
- */
 function startFakeCapi(): Promise<{ url: string; requests: Recorded[]; close: () => Promise<void> }> {
 	const requests: Recorded[] = [];
 	const server = http.createServer((req, res) => {
@@ -79,12 +73,10 @@ function startFakeCapi(): Promise<{ url: string; requests: Recorded[]; close: ()
 						]);
 					return;
 				case '/v1/messages': {
-					// `burst`: three parallel searches every round, never stopping — exercises budgets and the round ceiling.
-					// `fetch-probe`: one fetch of a host the tool definition forbids.
+					// Scenarios: `burst` loops 3 parallel searches/round; `fetch-probe` fetches a forbidden host; `mixed` mixes hosted + client tools.
 					const rounds = (body.messages as unknown[]).filter((m: any) => m.role === 'assistant').length;
 					const burst = /burst/.test(text);
 					const fetchProbe = /fetch-probe/.test(text) && rounds === 0;
-					// `mixed`: one hosted search and one client tool in the same turn.
 					const mixed = /mixed/.test(text) && rounds === 0;
 					const message: Message = {
 						id: 'msg_native', type: 'message', role: 'assistant', model: body.model,
@@ -235,7 +227,7 @@ describe('/v1/messages across backends', () => {
 		assert.equal(second!.body.messages.at(-1).content[0].type, 'tool_result', 'search result fed back to the model');
 	});
 
-	test('max_uses counts executed calls, a parallel burst included; extra calls are refused, and the round ceiling is unconditional', async () => {
+	test('enforces max_uses across parallel calls and caps tool rounds', async () => {
 		fakeWebTools.calls.length = 0;
 		const before = capi.requests.length;
 		const response = await post('/v1/messages', {
@@ -246,16 +238,15 @@ describe('/v1/messages across backends', () => {
 		assert.equal(response.status, 200);
 		const message = await response.json() as Message;
 
-		assert.equal(fakeWebTools.calls.length, 4, 'exactly max_uses searches ran (3 in round 1, 1 in round 2)');
+		assert.equal(fakeWebTools.calls.length, 4);
 		const errors = message.content.filter(b => b.type === 'web_search_tool_result' && !Array.isArray((b as { content: unknown }).content));
-		assert.ok(errors.length > 0, 'calls past the budget are refused, not executed');
+		assert.ok(errors.length > 0);
 		assert.equal((errors[0] as { content: { error_code: string } }).content.error_code, 'max_uses_exceeded');
 		assert.equal(message.usage.server_tool_use?.web_search_requests, 4);
-		// The fake never stops calling tools, so the loop ended on the round ceiling: 10 rounds + the final call.
-		assert.equal(capi.requests.length - before, 11);
+		assert.equal(capi.requests.length - before, 11); // 10 tool rounds + final call
 	});
 
-	test('a non-integer max_uses falls back to the default instead of disabling the limits', async () => {
+	test('falls back to default max_uses on non-integer values', async () => {
 		fakeWebTools.calls.length = 0;
 		const before = capi.requests.length;
 		await post('/v1/messages', {
@@ -263,18 +254,17 @@ describe('/v1/messages across backends', () => {
 			tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 'lots' }],
 			messages: [{ role: 'user', content: 'burst' }],
 		});
-		assert.equal(fakeWebTools.calls.length, 5, 'default budget of 5');
-		assert.equal(capi.requests.length - before, 11, 'round ceiling still applies');
+		assert.equal(fakeWebTools.calls.length, 5);
+		assert.equal(capi.requests.length - before, 11);
 	});
 
-	test("the tool definition's domain policy is enforced: the model can narrow it, never widen it", async () => {
+	test('enforces tool-definition domain policy against model widening', async () => {
 		fakeWebTools.calls.length = 0;
 		await post('/v1/messages', {
 			model: 'claude-sonnet-5-5', max_tokens: 10,
 			tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 1, allowed_domains: ['docs.example.com'], blocked_domains: ['tracker.example'] }],
 			messages: [{ role: 'user', content: 'burst' }],
 		});
-		// The model asked for anything.example; the definition only allows docs.example.com.
 		assert.deepEqual(fakeWebTools.calls[0], { query: 'q0-0', options: { allowedDomains: ['docs.example.com'], blockedDomains: ['tracker.example'] } });
 
 		fakeWebTools.calls.length = 0;
@@ -284,12 +274,12 @@ describe('/v1/messages across backends', () => {
 			messages: [{ role: 'user', content: 'fetch-probe' }],
 		});
 		const message = await response.json() as Message;
-		assert.equal(fakeWebTools.calls.length, 0, 'the forbidden URL is never fetched');
+		assert.equal(fakeWebTools.calls.length, 0);
 		const result = message.content.find(b => b.type === 'web_fetch_tool_result') as { content: { error_code: string } };
 		assert.equal(result.content.error_code, 'url_not_allowed');
 	});
 
-	test('a round mixing a hosted tool and a client tool ends the turn with both: hosted result rendered, client tool_use kept', async () => {
+	test('ends turn when a round mixes hosted and client tools', async () => {
 		fakeWebTools.calls.length = 0;
 		const before = capi.requests.length;
 		const response = await post('/v1/messages', {

@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-/**
- * claudia                   run the proxy (same as `node src/main.ts`)
- * claudia claude [args…]    launch Claude Code through claudia; args go to claude
- * claudia codex [args…]     launch Codex through claudia; args go to codex
- *
- * The launcher reuses a claudia already listening on CLAUDIA_HOST:CLAUDIA_PORT,
- * otherwise runs one inside this process for as long as the client lives.
- */
 import { loadConfig } from './config.ts';
 import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, peekModel, runClient } from './launch.ts';
 
@@ -38,7 +30,7 @@ try {
 				const [env, clientArgs] = command === 'claude'
 					? [claudeEnv(process.env, proxy, catalog, model), args]
 					: [codexEnv(process.env, proxy, catalog, model), codexArgs(proxy, args, model ? undefined : defaultCodexModel(catalog)?.id)];
-				process.on('SIGINT', () => { }); // Ctrl+C belongs to the client; we leave when it does
+				process.on('SIGINT', () => { }); // let the child handle Ctrl+C
 				process.exitCode = await runClient(command, clientArgs, env);
 			} finally {
 				proxy.close();

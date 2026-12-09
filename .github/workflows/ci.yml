@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        # 22.18 is the floor-exact minimum for native type stripping; a bare major would hide a wrong floor.
+        # 22.18.0 is the floor for native TS type stripping.
         node: ['22.18.0', '24', '26']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,7 +49,6 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      # The real Claude Code and Codex CLIs, pinned in e2e/package.json.
       - run: npm ci --ignore-scripts
         working-directory: e2e
       - run: npm run test:e2e

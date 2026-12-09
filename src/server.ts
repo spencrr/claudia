@@ -17,7 +17,7 @@ export interface ServerOptions {
 	readonly fetch?: typeof globalThis.fetch;
 }
 
-/** Upstream response headers safe to relay; everything else (notably `content-encoding`) is dropped because `fetch` already decoded the body. */
+// Omit content-encoding: fetch already decodes compressed bodies.
 const RELAYED_RESPONSE_HEADERS = ['content-type', 'cache-control'];
 
 export function createServer(options: ServerOptions): http.Server {
@@ -27,8 +27,7 @@ export function createServer(options: ServerOptions): http.Server {
 		const requestId = randomUUID();
 		const startedAt = performance.now();
 		const method = req.method ?? 'GET';
-		// Everything from here on is inside the error boundary: an unhandled rejection in this
-		// callback would take the process down, and the request line is attacker-controlled.
+		// Keep request-line parsing inside the try block so malformed URLs return 400 instead of crashing the process.
 		let path = req.url ?? '/';
 		const abort = new AbortController();
 		res.on('close', () => abort.abort());
@@ -37,20 +36,19 @@ export function createServer(options: ServerOptions): http.Server {
 			path = normalizePath(path);
 			const response = await dispatch(method, path, req, abort.signal, requestId);
 			await writeResponse(res, response, requestId);
-			log.info(`[${requestId}] ${method} ${path} → ${response.status} ${elapsed(startedAt)}`);
+			log.info(`[${requestId}] ${method} ${path} -> ${response.status} ${elapsed(startedAt)}`);
 		} catch (err) {
 			if (abort.signal.aborted) {
-				log.info(`[${requestId}] ${method} ${path} → client disconnected ${elapsed(startedAt)}`);
+				log.info(`[${requestId}] ${method} ${path} -> client disconnected ${elapsed(startedAt)}`);
 				return;
 			}
 			const failure = err instanceof RequestError
 				? errorResponse(err.status, 'invalid_request_error', err.message)
 				: errorResponse(502, 'api_error', `Upstream request failed: ${err instanceof Error ? err.message : String(err)}`);
-			log[failure.status >= 500 ? 'error' : 'info'](`[${requestId}] ${method} ${path} → ${failure.status} ${err instanceof Error ? err.message : String(err)}`);
+			log[failure.status >= 500 ? 'error' : 'info'](`[${requestId}] ${method} ${path} -> ${failure.status} ${err instanceof Error ? err.message : String(err)}`);
 			if (res.headersSent) {
 				res.destroy();
 			} else {
-				// The client may already be gone; a failed error write must not escape the boundary.
 				await writeResponse(res, failure, requestId).catch(() => res.destroy());
 			}
 		}
@@ -64,11 +62,11 @@ export function createServer(options: ServerOptions): http.Server {
 			return errorResponse(401, 'authentication_error', 'Invalid API key');
 		}
 		if (!config.apiKey && !isLocalClient(req.headers)) {
-			return errorResponse(403, 'permission_error', 'Without CLAUDIA_API_KEY only local, non-browser clients are accepted');
+			return errorResponse(403, 'permission_error', 'Browser or non-loopback requests require CLAUDIA_API_KEY');
 		}
 		const response = await route(method, path, req, signal, requestId);
 		if (response.status === 401 || response.status === 403) {
-			// Only upstream verdicts reach here (our own 401/403 returned above), so the token may have been rotated or revoked.
+			// Only upstream auth failures reach here; invalidate cached token/endpoint.
 			upstream.invalidate();
 		}
 		return response;
@@ -88,7 +86,6 @@ export function createServer(options: ServerOptions): http.Server {
 			method,
 			path,
 			headers: new Headers(req.headers as Record<string, string>),
-			// Memoized so a handler can inspect the body and still delegate to a passthrough.
 			body: () => body ??= readBody(req),
 			signal,
 		};
@@ -97,7 +94,6 @@ export function createServer(options: ServerOptions): http.Server {
 	}
 }
 
-/** A client-side failure that should be answered with `status` rather than treated as an upstream fault. */
 export class RequestError extends Error {
 	readonly status: number;
 	constructor(status: number, message: string) {
@@ -106,15 +102,12 @@ export class RequestError extends Error {
 	}
 }
 
-/** Largest request body accepted; generous enough for base64 images, small enough that one request cannot exhaust memory. */
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
 
-/** Accepts both `/v1/chat/completions` (OpenAI SDK default) and bare `/chat/completions`. */
 export function normalizePath(url: string): string {
 	let pathname: string;
 	try {
-		// Clients built from a `base_url` ending in `/` send `//responses`, which the URL parser
-		// would read as a protocol-relative URL with host `responses`; keep it a path.
+		// Collapse leading slashes before URL() so `//responses` is not parsed as host `responses`.
 		({ pathname } = new URL(url.replace(/^\/{2,}/, '/'), 'http://localhost'));
 	} catch {
 		throw new RequestError(400, 'Malformed request target');
@@ -123,11 +116,6 @@ export function normalizePath(url: string): string {
 	return stripped === '' ? '/' : stripped;
 }
 
-/**
- * Constant-time key check accepting the OpenAI (`Authorization: Bearer`) and
- * Anthropic (`x-api-key`) conventions. An unset `apiKey` disables auth
- * (loopback-only deployments).
- */
 export function isAuthorized(headers: { authorization?: string | undefined; 'x-api-key'?: string | string[] | undefined }, apiKey: string | undefined): boolean {
 	if (!apiKey) {
 		return true;
@@ -139,16 +127,10 @@ export function isAuthorized(headers: { authorization?: string | undefined; 'x-a
 	}
 	const a = Buffer.from(presented);
 	const b = Buffer.from(apiKey);
-	// timingSafeEqual needs equal lengths; the key's length is not a secret worth hiding.
 	return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/**
- * Keyless mode relies on "only this machine can reach the port", but a web
- * page the user has open can reach loopback too. Browsers send `Origin` on
- * every cross-origin request and a `Host` naming the (possibly rebound) site;
- * native clients send neither, so both are cheap discriminators.
- */
+// Block browser cross-origin and DNS-rebinding requests when running keyless on loopback.
 export function isLocalClient(headers: { host?: string | undefined; origin?: string | undefined }): boolean {
 	if (headers.origin !== undefined) {
 		return false;
@@ -167,7 +149,7 @@ export function errorResponse(status: number, type: string, message: string): Re
 }
 
 async function writeResponse(res: http.ServerResponse, response: Response, requestId: string): Promise<void> {
-	// `Server` is how the launcher tells a running claudia apart from a stranger on the port.
+	// `Server` lets the launcher distinguish claudia from another process on the port.
 	const headers: Record<string, string> = { 'X-Request-Id': requestId, 'Server': 'claudia' };
 	for (const name of RELAYED_RESPONSE_HEADERS) {
 		const value = response.headers.get(name);
@@ -195,8 +177,7 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 		req.on('data', (chunk: Buffer) => {
 			received += chunk.length;
 			if (received > MAX_REQUEST_BODY_BYTES) {
-				// Also covers chunked bodies and lying Content-Length headers. Stop buffering
-				// but leave the socket open so the 413 can be delivered.
+				// Drain without destroy() so the 413 response can still be written.
 				chunks.length = 0;
 				req.removeAllListeners('data');
 				req.resume();

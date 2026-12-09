@@ -245,11 +245,11 @@ describe('proxy server', () => {
 		assert.equal((await fetch(`${proxy.url}/`)).status, 200, 'server still answers afterwards');
 	});
 
-	test('keyless mode refuses browser-shaped requests: any Origin, or a non-loopback Host', async () => {
+	test('keyless mode rejects requests with Origin or non-loopback Host', async () => {
 		const before = capi.requests.length;
 		const csrf = await fetch(`${proxy.url}/v1/chat/completions`, { method: 'POST', headers: { Origin: 'https://attacker.example', 'Content-Type': 'text/plain' }, body: '{"model":"gpt-4.1","messages":[]}' });
 		assert.equal(csrf.status, 403);
-		// fetch() refuses to send a custom Host header, so speak HTTP directly for the DNS-rebinding shape.
+		// fetch() disallows custom Host headers; use a raw socket for the DNS-rebinding case.
 		const { port } = new URL(proxy.url);
 		const rebound = await new Promise<string>((resolve, reject) => {
 			const socket = net.connect(Number(port), '127.0.0.1', () => socket.write('GET /v1/models HTTP/1.1\r\nHost: attacker.example:4242\r\nConnection: close\r\n\r\n'));
@@ -258,7 +258,6 @@ describe('proxy server', () => {
 		});
 		assert.match(rebound, /^HTTP\/1\.1 403/);
 		assert.equal(capi.requests.length, before, 'nothing reached upstream');
-		// Health stays open; native clients (no Origin, loopback Host) are unaffected.
 		assert.equal((await fetch(`${proxy.url}/health`, { headers: { Origin: 'https://attacker.example' } })).status, 200);
 		assert.equal((await fetch(`${proxy.url}/v1/models`)).status, 200);
 	});
@@ -277,34 +276,34 @@ describe('proxy server with an API key', () => {
 		await capi.close();
 	});
 
-	test('rejects missing or wrong keys before touching upstream, without invalidating the session', async () => {
+	test('rejects missing or wrong keys without invalidating the session', async () => {
 		const before = capi.requests.length;
 		const invalidations = proxy.invalidations();
 		assert.equal((await fetch(`${proxy.url}/v1/models`)).status, 401);
 		assert.equal((await fetch(`${proxy.url}/v1/models`, { headers: { Authorization: 'Bearer nope' } })).status, 401);
 		assert.equal(capi.requests.length, before);
-		assert.equal(proxy.invalidations(), invalidations, 'our own 401 must not force a token re-resolution');
+		assert.equal(proxy.invalidations(), invalidations);
 	});
 
-	test('accepts the configured key as a bearer token or as x-api-key', async () => {
+	test('accepts the configured key via bearer or x-api-key', async () => {
 		assert.equal((await fetch(`${proxy.url}/v1/models`, { headers: { Authorization: 'Bearer s3cret' } })).status, 200);
 		assert.equal((await fetch(`${proxy.url}/v1/models`, { headers: { 'x-api-key': 's3cret' } })).status, 200);
 		assert.equal((await fetch(`${proxy.url}/v1/models`, { headers: { 'x-api-key': 'wrong' } })).status, 401);
 	});
 
-	test('with a key, browser-shaped requests are allowed: the key is the boundary', async () => {
+	test('allows browser headers when authenticated with an API key', async () => {
 		assert.equal((await fetch(`${proxy.url}/v1/models`, { headers: { Authorization: 'Bearer s3cret', Origin: 'https://my-web-app.example', Host: 'proxy.internal:4242' } })).status, 200);
 	});
 });
 
 describe('isLocalClient', () => {
-	test('accepts loopback hosts without an Origin', () => {
+	test('accepts loopback hosts without Origin', () => {
 		for (const host of ['127.0.0.1:4242', 'localhost:4242', '[::1]:4242', '127.0.0.1', 'LOCALHOST']) {
 			assert.equal(isLocalClient({ host }), true, host);
 		}
 	});
-	test('rejects any Origin, non-loopback or missing hosts', () => {
-		assert.equal(isLocalClient({ host: '127.0.0.1:4242', origin: 'http://127.0.0.1:4242' }), false, 'even a same-origin Origin means a browser');
+	test('rejects Origin, non-loopback, or missing hosts', () => {
+		assert.equal(isLocalClient({ host: '127.0.0.1:4242', origin: 'http://127.0.0.1:4242' }), false);
 		assert.equal(isLocalClient({ host: '127.0.0.1:4242', origin: 'null' }), false);
 		for (const host of ['attacker.example:4242', '192.168.1.5:4242', '127.0.0.1.nip.io:4242', '', undefined, '[::1', 'a b']) {
 			assert.equal(isLocalClient({ host }), false, String(host));
@@ -313,7 +312,7 @@ describe('isLocalClient', () => {
 });
 
 describe('proxy server with an unreachable upstream', () => {
-	test('answers 502 with an OpenAI error envelope', async () => {
+	test('returns 502 with an OpenAI error envelope', async () => {
 		const closedPort = await new Promise<number>(resolve => {
 			const probe = http.createServer();
 			probe.listen(0, '127.0.0.1', () => {
@@ -336,7 +335,6 @@ describe('proxy server with an unreachable upstream', () => {
 
 describe('proxy server with a slow upstream', () => {
 	let upstreamClosed = () => { };
-	// Streams one frame, then stays open until something closes the connection.
 	const slow = http.createServer((req, res) => {
 		if (req.method === 'GET') {
 			res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -361,9 +359,8 @@ describe('proxy server with a slow upstream', () => {
 		await new Promise(done => slow.close(() => done(undefined)));
 	});
 
-	// Passthrough and the translating handler wire the client's abort to the upstream fetch separately.
 	for (const path of ['/v1/chat/completions', '/v1/messages']) {
-		test(`a client that disconnects mid-stream on ${path} takes the upstream request down with it`, async () => {
+		test(`disconnecting mid-stream on ${path} aborts upstream`, async () => {
 			const closed = new Promise<void>(resolve => { upstreamClosed = resolve; });
 			const controller = new AbortController();
 			const response = await fetch(`${proxy.url}${path}`, {
@@ -372,13 +369,13 @@ describe('proxy server with a slow upstream', () => {
 				signal: controller.signal,
 			});
 			assert.equal(response.status, 200);
-			await response.body!.getReader().read(); // mid-stream: headers and a first frame have arrived
+			await response.body!.getReader().read();
 			controller.abort();
 			let timer: NodeJS.Timeout | undefined;
 			try {
 				await Promise.race([
 					closed,
-					new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('upstream request still open 2s after the client left')), 2000); }),
+					new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('upstream stayed open >2s after client disconnect')), 2000); }),
 				]);
 			} finally {
 				clearTimeout(timer);

@@ -69,7 +69,7 @@ describe('loadConfig', () => {
 });
 
 describe('isLoopback', () => {
-	test('recognises loopback forms', () => {
+	test('recognizes loopback forms', () => {
 		for (const host of ['127.0.0.1', '127.1.2.3', 'localhost', 'LOCALHOST', '::1', '[::1]']) {
 			assert.equal(isLoopback(host), true, host);
 		}
