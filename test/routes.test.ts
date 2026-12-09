@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
 import { silentLogger } from '../src/log.ts';
 import type { CapiModel } from '../src/catalog.ts';
-import { upstreamHeaders, type ProxyContext } from '../src/proxy.ts';
+import { hasVisionContent, inferenceHeaders, inferInitiator, upstreamHeaders, type ProxyContext } from '../src/proxy.ts';
 import { toOpenAIModelList } from '../src/routes.ts';
 
 function context(overrides: Partial<ProxyContext> = {}): ProxyContext {
@@ -63,5 +63,33 @@ describe('upstreamHeaders', () => {
 	test('omits Copilot-Integration-Id when disabled', () => {
 		const headers = upstreamHeaders(context({ config: loadConfig({ CLAUDIA_INTEGRATION_ID: 'none' }) }));
 		assert.equal('Copilot-Integration-Id' in headers, false);
+	});
+});
+
+describe('inferenceHeaders', () => {
+	test('infers user vs agent initiator across Messages, Chat, and Responses bodies', () => {
+		assert.equal(inferInitiator({ messages: [{ role: 'user', content: 'hi' }] }), 'user');
+		assert.equal(inferInitiator({ messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }, { type: 'text', text: '<system-reminder>' }] }] }), 'agent');
+		assert.equal(inferInitiator({ messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: null }, { role: 'tool', tool_call_id: 'c1', content: 'ok' }] }), 'agent');
+		assert.equal(inferInitiator({ input: 'hi' }), 'user');
+		assert.equal(inferInitiator({ input: [{ type: 'message', role: 'user', content: 'hi' }] }), 'user');
+		assert.equal(inferInitiator({ input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] }), 'user');
+		assert.equal(inferInitiator({ input: [{ role: 'user', content: 'hi' }, { type: 'function_call_output', call_id: 'c1', output: 'ok' }] }), 'agent');
+		assert.equal(inferInitiator({ input: [{ role: 'user', content: 'hi' }, { type: 'message', role: 'developer', content: 'sys' }] }), 'agent');
+		assert.equal(inferInitiator({ model: 'gpt-4.1' }), undefined);
+	});
+
+	test('detects vision content across all wire formats including tool_result images', () => {
+		assert.equal(hasVisionContent({ messages: [{ role: 'user', content: 'text only' }] }), false);
+		assert.equal(hasVisionContent({ messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'url', url: 'https://x/a.png' } }] }] }), true);
+		assert.equal(hasVisionContent({ messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: [{ type: 'image', source: { type: 'url', url: 'https://x/a.png' } }] }] }] }), true);
+		assert.equal(hasVisionContent({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] }] }), true);
+		assert.equal(hasVisionContent({ input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,AA' }] }] }), true);
+		assert.equal(hasVisionContent({ input: [{ type: 'function_call_output', output: [{ type: 'input_image', image_url: 'data:image/png;base64,AA' }] }] }), true);
+	});
+
+	test('returns combined headers and ignores invalid JSON', () => {
+		assert.deepEqual(inferenceHeaders(JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'image' }] }] })), { 'X-Initiator': 'user', 'Copilot-Vision-Request': 'true' });
+		assert.deepEqual(inferenceHeaders('not json'), {});
 	});
 });

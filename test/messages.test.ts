@@ -224,7 +224,22 @@ describe('/v1/messages across backends', () => {
 		const [first, second] = capi.requests.slice(-2);
 		assert.equal(first!.body.tools[0].name, 'web_search');
 		assert.equal(first!.body.tools[0].input_schema.required[0], 'query', 'hosted tool replaced by a JSON-schema tool');
+		assert.equal(first!.headers['x-initiator'], 'user');
 		assert.equal(second!.body.messages.at(-1).content[0].type, 'tool_result', 'search result fed back to the model');
+		assert.equal(second!.headers['x-initiator'], 'agent', 'hosted-tool follow-up round marked agent');
+	});
+
+	test('preserves X-Initiator: agent when translating a tool_result + reminder turn to Responses', async () => {
+		const response = await post('/v1/messages', {
+			model: 'gpt-5.6-sol', max_tokens: 10,
+			messages: [
+				{ role: 'user', content: 'weather in Paris?' },
+				{ role: 'assistant', content: [{ type: 'tool_use', id: 'call_w', name: 'get_weather', input: { city: 'Paris' } }] },
+				{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_w', content: 'sunny' }, { type: 'text', text: '<system-reminder>note</system-reminder>' }] },
+			],
+		});
+		assert.equal(response.status, 200);
+		assert.equal(capi.requests.at(-1)?.headers['x-initiator'], 'agent');
 	});
 
 	test('enforces max_uses across parallel calls and caps tool rounds', async () => {

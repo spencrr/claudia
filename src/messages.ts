@@ -17,7 +17,7 @@ import {
 } from './anthropic.ts';
 import { getCatalog, pickBackend, type Backend } from './catalog.ts';
 import { chatToEvents, responsesToEvents, toChatRequest, toResponsesRequest } from './openai.ts';
-import { passthrough, postUpstream, relayedHeaders, type ProxyContext, type ProxyRequest, type RouteHandler } from './proxy.ts';
+import { inferInitiator, passthrough, postUpstream, relayedHeaders, type ProxyContext, type ProxyRequest, type RouteHandler } from './proxy.ts';
 import { createWebTools, type WebTools } from './webtools.ts';
 
 class UpstreamError extends Error {
@@ -52,7 +52,13 @@ async function run(backend: Backend, call: Call): Promise<AsyncIterable<StreamEv
 			? ['/responses', toResponsesRequest(req), responsesToEvents] as const
 			: ['/v1/messages', { ...req, stream: true }, nativeToEvents] as const;
 	ctx.log.debug(`[${ctx.requestId}] -> POST ${path} model=${req.model} backend=${backend}`);
-	const response = await postUpstream(ctx, path, JSON.stringify(body), backend === 'messages' ? call.headers : {}, signal);
+	// Infer initiator from the original Anthropic request so tool_result + trailing reminder text stays 'agent' after translation.
+	const initiator = inferInitiator(req);
+	const headers = {
+		...(backend === 'messages' ? call.headers : {}),
+		...(initiator ? { 'X-Initiator': initiator } : {}),
+	};
+	const response = await postUpstream(ctx, path, JSON.stringify(body), headers, signal);
 	if (!response.ok || !response.body) {
 		throw new UpstreamError(response.status, await response.text().catch(() => ''));
 	}
