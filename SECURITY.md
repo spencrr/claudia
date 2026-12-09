@@ -2,40 +2,16 @@
 
 ## Reporting a vulnerability
 
-Use GitHub's private vulnerability reporting:
-**[Report a vulnerability](https://github.com/spencrr/claudia/security/advisories/new)**.
-Please don't open a public issue for anything that could expose a user's
-Copilot token or let a third party spend their quota.
+Report privately via [GitHub Security Advisories](https://github.com/spencrr/claudia/security/advisories/new). Please do not open a public issue for token exposure or quota abuse bugs.
 
-This is a single-maintainer side project; expect an acknowledgement within a
-week and a fix on a best-effort basis.
+Single-maintainer project; expect an acknowledgement within a week and fixes on a best-effort basis.
 
-## What claudia handles
+## Security boundaries
 
-* **Your GitHub/Copilot OAuth token**, read from `GITHUB_TOKEN` or `gh auth
-  token` and kept in memory. It is sent to the Copilot API base discovered via
-  `api.github.com/copilot_internal/user` (and `{api}/mcp` for web search), or
-  to the `CLAUDIA_CAPI_URL` / `CLAUDIA_GITHUB_API_URL` overrides if you set
-  them. Every such destination must be `https:` (plain `http:` only on
-  loopback). Tokens that are not valid header values are refused before any
-  request is built, and log lines are sanitized, so the token does not appear
-  in logs or error responses.
-* **An inbound HTTP surface** on `127.0.0.1` by default. Without
-  `CLAUDIA_API_KEY`, requests that look browser-originated (an `Origin`
-  header, or a non-loopback `Host`) are refused, because a web page you have
-  open can reach loopback too. Binding to a non-loopback address requires a
-  key; with a key configured, the key is the boundary and anyone holding it
-  can spend your Copilot quota. Malformed requests are answered, not crashed
-  on, and bodies are capped at 64 MiB.
-* **Outbound fetches on the model's behalf** (`web_fetch`), restricted to
-  public addresses: the hostname is resolved once, every resolved address is
-  checked against loopback, private, link-local, CGNAT, ULA, NAT64/6to4 and
-  multicast ranges (IPv4-mapped IPv6 included), the connection is pinned to
-  the checked address, and every redirect hop is re-checked. Bodies are capped
-  at 1 MB, requests at 30 s, and fetched text is stripped of control
-  characters. The tool definition's `allowed_domains` / `blocked_domains` are
-  enforced; the model can narrow them but not widen them.
+- **Copilot token**: read from `GITHUB_TOKEN` or `gh auth token`, kept in memory, and sent only to `https:` destinations (`http:` allowed on loopback only). Invalid header tokens are rejected before use; log lines are sanitized so tokens are not leaked to logs or error responses.
+- **Inbound HTTP**: binds `127.0.0.1` by default. Without `CLAUDIA_API_KEY`, requests with an `Origin` header or non-loopback `Host` return 403. Non-loopback binds require `CLAUDIA_API_KEY`. Request bodies are capped at 64 MiB and malformed request targets return 400.
+- **Outbound `web_fetch`**: resolves DNS once, rejects non-public ranges (loopback, RFC1918, link-local/metadata, CGNAT, ULA, NAT64/6to4, multicast, and IPv4-mapped IPv6), pins the socket to the checked IP, and re-checks every redirect hop. Capped at 1 MB / 100K chars / 30 s with control chars stripped; tool-definition domain filters are enforced.
 
 ## Supported versions
 
-Only the latest commit on `main`. There are no releases yet.
+Latest commit on `main`.
