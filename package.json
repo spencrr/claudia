@@ -11,12 +11,19 @@
     "url": "git+https://github.com/spencrr/claudia.git"
   },
   "bin": {
-    "claudia": "src/cli.ts"
+    "claudia": "dist/cli.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
     "start": "node src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
