@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { normalizeModelId, pickBackend, type CapiModel } from '../src/catalog.ts';
+import { normalizeModelId, pickBackend, supportsChatCompletions, type CapiModel } from '../src/catalog.ts';
 
 const catalog: CapiModel[] = [
 	{ id: 'claude-sonnet-5.5', vendor: 'Anthropic', supported_endpoints: ['/v1/messages', '/chat/completions'] },
@@ -34,5 +34,18 @@ describe('pickBackend', () => {
 	test('unknown models fall through to the native endpoint so CAPI reports them', () => {
 		assert.equal(pickBackend('claude-fable-5-1', catalog), 'messages');
 		assert.equal(pickBackend('totally-made-up', catalog), 'messages');
+	});
+});
+
+describe('supportsChatCompletions', () => {
+	test('distinguishes Responses-only models from Chat-capable and unknown models', () => {
+		const dual = [...catalog, { id: 'mai-code-2-flash', supported_endpoints: ['/chat/completions', '/responses'] }];
+		assert.equal(supportsChatCompletions('gpt-5.6-sol', dual), false);
+		assert.equal(supportsChatCompletions('grok-4.7', dual), false);
+		assert.equal(supportsChatCompletions('claude-sonnet-5.5', dual), true);
+		assert.equal(supportsChatCompletions('gemini-4-argon', dual), true);
+		assert.equal(supportsChatCompletions('gpt-4.1', dual), true);
+		assert.equal(supportsChatCompletions('mai-code-2-flash', dual), true);
+		assert.equal(supportsChatCompletions('unknown', dual), true);
 	});
 });
