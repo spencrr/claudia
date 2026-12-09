@@ -72,6 +72,31 @@ export function hasFlag(args: readonly string[], name: string): boolean {
 	return false;
 }
 
+// Narrow check so client help/version runs offline without letting flag values or `--` args bypass the proxy.
+export function isClientMetaCommand(client: 'claude' | 'codex', args: readonly string[]): boolean {
+	if (args.length === 1) {
+		const versions = client === 'claude' ? ['--version', '-v', '-V'] : ['--version', '-V'];
+		if (versions.includes(args[0]!)) {
+			return true;
+		}
+	}
+	if (client === 'codex' && args[0] === 'help') {
+		return true;
+	}
+	for (const arg of args) {
+		if (arg === '--') {
+			return false;
+		}
+		if (arg === '-h' || arg === '--help') {
+			return true;
+		}
+		if (arg.startsWith('-')) {
+			return false;
+		}
+	}
+	return false;
+}
+
 // Bare Claude Code aliases (sonnet, opus[1m], ...) are resolved by Claude Code itself.
 const CLAUDE_ALIAS = /^[a-z]+(\[1m\])?$/;
 

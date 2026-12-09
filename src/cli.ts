@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { loadConfig } from './config.ts';
-import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, peekModel, runClient, writeClaudeSettings } from './launch.ts';
+import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, isClientMetaCommand, peekModel, runClient, writeClaudeSettings } from './launch.ts';
+import { VERSION } from './proxy.ts';
 
 const USAGE = 'usage: claudia [serve | claude [args...] | codex [args...] | models]';
 const [command = 'serve', ...args] = process.argv.slice(2);
@@ -23,6 +24,10 @@ try {
 		}
 		case 'claude':
 		case 'codex': {
+			if (isClientMetaCommand(command, args)) {
+				process.exitCode = await runClient(command, args, process.env);
+				break;
+			}
 			const proxy = await ensureProxy(loadConfig());
 			let cleanup = async () => { };
 			try {
@@ -52,6 +57,10 @@ try {
 			}
 			break;
 		}
+		case '-V':
+		case '--version':
+			console.log(`claudia ${VERSION}`);
+			break;
 		case '-h':
 		case '--help':
 			console.log(USAGE);

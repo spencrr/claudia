@@ -29,6 +29,8 @@ test('built dist/cli.js runs from inside node_modules with LF shebang', async ()
 		await cp(path.join(ROOT, 'package.json'), path.join(installed, 'package.json'));
 		const { stdout } = await execFileAsync(process.execPath, [path.join(installed, 'dist', 'cli.js'), '--help']);
 		assert.match(stdout, /usage: claudia/);
+		const ver = await execFileAsync(process.execPath, [path.join(installed, 'dist', 'cli.js'), '--version']);
+		assert.match(ver.stdout, /^claudia \d+\.\d+\.\d+/);
 	} finally {
 		await rm(tmp, { recursive: true, force: true });
 	}

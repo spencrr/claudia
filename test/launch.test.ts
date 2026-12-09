@@ -5,7 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
-import { claudeEnv, claudeSettings, codexArgs, codexEnv, defaultClaudeModel, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, peekModel, quoteForCmd, runClient, writeClaudeSettings, type Proxy } from '../src/launch.ts';
+import { claudeEnv, claudeSettings, codexArgs, codexEnv, defaultClaudeModel, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, isClientMetaCommand, peekModel, quoteForCmd, runClient, writeClaudeSettings, type Proxy } from '../src/launch.ts';
 import type { OpenAIModel } from '../src/routes.ts';
 
 const model = (id: string, extra: Partial<OpenAIModel> = {}): OpenAIModel => ({ id, object: 'model', created: 0, owned_by: 'x', supported_endpoints: [], ...extra });
@@ -28,6 +28,31 @@ describe('hasFlag', () => {
 		assert.equal(hasFlag(['--settings={}'], '--settings'), true);
 		assert.equal(hasFlag(['-p', 'hi', '--', '--settings', 'a.json'], '--settings'), false);
 		assert.equal(hasFlag(['-p', 'hi'], '--settings'), false);
+	});
+});
+
+describe('isClientMetaCommand', () => {
+	test('matches standalone version and subcommand help flags per client', () => {
+		assert.equal(isClientMetaCommand('claude', ['--version']), true);
+		assert.equal(isClientMetaCommand('claude', ['-v']), true);
+		assert.equal(isClientMetaCommand('claude', ['-V']), true);
+		assert.equal(isClientMetaCommand('claude', ['mcp', '--help']), true);
+		assert.equal(isClientMetaCommand('codex', ['--version']), true);
+		assert.equal(isClientMetaCommand('codex', ['-V']), true);
+		assert.equal(isClientMetaCommand('codex', ['-v']), false);
+		assert.equal(isClientMetaCommand('codex', ['help', 'exec']), true);
+		assert.equal(isClientMetaCommand('codex', ['exec', '--help']), true);
+		assert.equal(isClientMetaCommand('codex', ['debug', 'models', '-h']), true);
+	});
+
+	test('does not misfire on flag values, compound flags, or arguments after --', () => {
+		assert.equal(isClientMetaCommand('claude', ['--model', '--help']), false);
+		assert.equal(isClientMetaCommand('claude', ['-n', '-v']), false);
+		assert.equal(isClientMetaCommand('claude', ['--', '--help']), false);
+		assert.equal(isClientMetaCommand('claude', ['-p', '--help']), false);
+		assert.equal(isClientMetaCommand('codex', ['-m', '--help']), false);
+		assert.equal(isClientMetaCommand('codex', ['--model', 'x', '--version']), false);
+		assert.equal(isClientMetaCommand('codex', ['--', '--help']), false);
 	});
 });
 

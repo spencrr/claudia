@@ -95,6 +95,17 @@ describe('claudia claude', () => {
 		assert.equal(await readFile(userSettingsFile, 'utf8'), original, 'user settings.json must not be modified');
 	});
 
+	test('passes --version through without starting the proxy or touching CAPI', async () => {
+		const requestsBefore = capi.requests.length;
+		const { code, stdout, stderr } = await run(process.execPath, [CLI, 'claude', '--version'], {
+			cwd: workspace,
+			env: { ...env, GITHUB_TOKEN: 'invalid\nvalue', CLAUDIA_CAPI_URL: 'http://127.0.0.1:1' },
+		});
+		assert.equal(code, 0, stderr);
+		assert.match(stdout, /\d+\.\d+\.\d+/);
+		assert.equal(capi.requests.length, requestsBefore);
+	});
+
 	test('rejects unknown models before starting Claude Code', async () => {
 		const requestsBefore = capi.requests.length;
 		const { code, stderr } = await run(process.execPath, [CLI, 'claude', '--model', 'gpt-7', '-p', 'hi'], { cwd: workspace, env });
@@ -158,6 +169,18 @@ describe('claudia codex', () => {
 		assert.equal(code, 1);
 		assert.match(stderr, /does not support \/responses[\s\S]*gpt-mock/);
 		assert.deepEqual(capi.requests.slice(requestsBefore).map(request => request.path), ['/models']);
+	});
+
+	test('passes --version and exec --help through without starting the proxy', async () => {
+		const requestsBefore = capi.requests.length;
+		const offlineEnv = { ...env, GITHUB_TOKEN: 'invalid\nvalue', CLAUDIA_CAPI_URL: 'http://127.0.0.1:1' };
+		const ver = await run(process.execPath, [CLI, 'codex', '--version'], { cwd: workspace, env: offlineEnv });
+		assert.equal(ver.code, 0, ver.stderr);
+		assert.match(ver.stdout, /codex/i);
+		const help = await run(process.execPath, [CLI, 'codex', 'exec', '--help'], { cwd: workspace, env: offlineEnv });
+		assert.equal(help.code, 0, help.stderr);
+		assert.match(help.stdout, /Usage:/i);
+		assert.equal(capi.requests.length, requestsBefore);
 	});
 
 	test('claudia models prints sorted catalog IDs', async () => {
