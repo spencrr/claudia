@@ -11,7 +11,7 @@ Run without cloning:
 ```sh
 npx github:spencrr/claudia claude          # launch Claude Code (auto-picks a catalog model)
 npx github:spencrr/claudia codex           # launch Codex CLI
-npx github:spencrr/claudia models          # list available Copilot models (--codex for Responses-only)
+npx github:spencrr/claudia models          # list available Copilot models (--codex for native /responses models)
 ```
 
 Or install globally so `claudia` is on your `PATH`:
@@ -40,7 +40,7 @@ await client.chat.completions.create({ model: 'claude-sonnet-5.5', messages: [{ 
 | `GET /`, `GET /health` | Unauthenticated health check (`Server: claudia`) |
 | `GET /v1/models` | Lists Copilot chat models in OpenAI format with `supported_endpoints`, `context_window`, `max_output_tokens`, `tool_calls`, `vision` |
 | `POST /v1/chat/completions` | Chat-capable models pass through to `{api}/chat/completions`; Responses-only models translate to `{api}/responses` |
-| `POST /v1/responses` | Passthrough to `{api}/responses` |
+| `POST /v1/responses` | Responses-capable models pass through to `{api}/responses` (remapping `codex-auto-review`); other models translate to `/chat/completions` or `/v1/messages` |
 | `POST /v1/messages` | Claude models pass through to `{api}/v1/messages`; other vendors translate to `/responses` or `/chat/completions` per `supported_endpoints`. Hosted `web_search` and `web_fetch` run locally. |
 | `POST /v1/messages/count_tokens` | Passthrough for Claude; size estimate for other vendors |
 
@@ -64,7 +64,7 @@ The `/v1` prefix is optional. Only `anthropic-version` and `anthropic-beta` clie
 
 - Uses undocumented GitHub endpoints (`copilot_internal/user`, CAPI) and bills every request against your Copilot quota.
 - Non-Claude models behind `/v1/messages` drop Anthropic `thinking` blocks in history. Hosted `web_search` calls GitHub MCP (`{api}/mcp`, 2 results per query) and `web_fetch` runs locally with SSRF checks.
-- Codex only speaks `/responses`; models without `/responses` in `supported_endpoints` (e.g. Claude, Gemini) return 400.
+- All three inference routes (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`) translate across vendor backends automatically, so both Claude Code and Codex can run any model in the Copilot catalog. `claudia models --codex` lists models that run natively on `/responses`.
 - To run without the launcher, point Claude Code at `ANTHROPIC_BASE_URL=http://127.0.0.1:4242`, `ANTHROPIC_AUTH_TOKEN=unused`, `ANTHROPIC_MODEL=<id>` (unset `ANTHROPIC_API_KEY`; add `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for non-Claude IDs), or add a `[model_providers.claudia]` block (`wire_api = "responses"`, `base_url = "http://127.0.0.1:4242/v1"`, `env_key = "OPENAI_API_KEY"`, `requires_openai_auth = false`) to `~/.codex/config.toml`.
 - See [SECURITY.md](./SECURITY.md) for threat model and vulnerability reporting.
 

@@ -138,6 +138,12 @@ export function startFakeCapi(): Promise<FakeCapi> {
 					return json(res, { data: CATALOG });
 				case '/v1/messages/count_tokens':
 					return json(res, { input_tokens: 1 });
+				case '/chat/completions': {
+					const reply = 'PONG';
+					return body.stream
+						? sse(res, `data: ${JSON.stringify({ id: 'chatcmpl_e2e', choices: [{ delta: { role: 'assistant', content: reply }, finish_reason: 'stop' }] })}\n\ndata: ${JSON.stringify({ id: 'chatcmpl_e2e', choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\ndata: [DONE]\n\n`)
+						: json(res, { id: 'chatcmpl_e2e', choices: [{ message: { role: 'assistant', content: reply }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+				}
 				case '/v1/messages': {
 					const message = anthropicMessage(String(body.model), script(...anthropicInputs(body.messages as InputMessage[])));
 					return body.stream ? sse(res, messageToEvents(message).map(formatSse).join('')) : json(res, message);

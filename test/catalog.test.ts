@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { normalizeModelId, pickBackend, supportsChatCompletions, type CapiModel } from '../src/catalog.ts';
+import { normalizeModelId, pickBackend, pickResponsesBackend, supportsChatCompletions, type CapiModel } from '../src/catalog.ts';
 
 const catalog: CapiModel[] = [
 	{ id: 'claude-sonnet-5.5', vendor: 'Anthropic', supported_endpoints: ['/v1/messages', '/chat/completions'] },
@@ -47,5 +47,18 @@ describe('supportsChatCompletions', () => {
 		assert.equal(supportsChatCompletions('gpt-4.1', dual), true);
 		assert.equal(supportsChatCompletions('mai-code-2-flash', dual), true);
 		assert.equal(supportsChatCompletions('unknown', dual), true);
+	});
+});
+
+describe('pickResponsesBackend', () => {
+	test('prefers native /responses, falls back to /chat/completions then /v1/messages', () => {
+		const extended = [...catalog, { id: 'claude-messages-only', vendor: 'Anthropic', supported_endpoints: ['/v1/messages'] }];
+		assert.equal(pickResponsesBackend('gpt-5.6-sol', extended), 'responses');
+		assert.equal(pickResponsesBackend('grok-4.7', extended), 'responses');
+		assert.equal(pickResponsesBackend('claude-sonnet-5.5', extended), 'chat');
+		assert.equal(pickResponsesBackend('gemini-4-argon', extended), 'chat');
+		assert.equal(pickResponsesBackend('gpt-4.1', extended), 'chat');
+		assert.equal(pickResponsesBackend('claude-messages-only', extended), 'messages');
+		assert.equal(pickResponsesBackend('unknown', extended), 'responses');
 	});
 });

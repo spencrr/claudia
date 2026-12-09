@@ -146,7 +146,7 @@ export function defaultClaudeModel(catalog: readonly OpenAIModel[]): OpenAIModel
 
 export function defaultCodexModel(catalog: readonly OpenAIModel[]): OpenAIModel | undefined {
 	const usable = catalog.filter(m => m.supported_endpoints.includes('/responses'));
-	return pickHighest(usable.filter(m => m.id.startsWith('gpt-'))) ?? pickHighest(usable);
+	return pickHighest(usable.filter(m => m.id.startsWith('gpt-'))) ?? pickHighest(usable) ?? pickHighest(catalog);
 }
 
 export function claudeEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readonly OpenAIModel[], model: string | undefined): NodeJS.ProcessEnv {
@@ -246,9 +246,8 @@ export function codexArgs(proxy: Proxy, args: readonly string[], defaultModel?: 
 export function codexEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readonly OpenAIModel[], model: string | undefined): NodeJS.ProcessEnv {
 	if (model) {
 		const entry = catalog.find(m => normalizeModelId(m.id) === normalizeModelId(model));
-		if (!entry?.supported_endpoints.includes('/responses')) {
-			const usable = catalog.filter(m => m.supported_endpoints.includes('/responses')).map(m => m.id);
-			throw new Error(`--model ${model} ${entry ? 'does not support /responses' : 'not found in catalog'}. Usable:\n  ${usable.join('\n  ')}`);
+		if (!entry) {
+			throw new Error(`--model ${model} not found in catalog. Available:\n  ${catalog.map(m => m.id).join('\n  ')}`);
 		}
 	}
 	return { ...base, OPENAI_API_KEY: proxy.apiKey ?? 'unused' };

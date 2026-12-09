@@ -165,7 +165,7 @@ describe('defaultClaudeModel / defaultCodexModel', () => {
 		assert.equal(defaultClaudeModel([]), undefined);
 	});
 
-	test('picks highest Responses-capable gpt model, falling back to any Responses model', () => {
+	test('picks highest Responses-capable gpt model, falling back to any Responses model then any model', () => {
 		assert.equal(defaultCodexModel([
 			model('gpt-5.3-codex', { supported_endpoints: ['/responses'] }),
 			model('gpt-6-astra', { supported_endpoints: ['/responses'] }),
@@ -173,7 +173,8 @@ describe('defaultClaudeModel / defaultCodexModel', () => {
 			model('gpt-4.1', { supported_endpoints: ['/chat/completions'] }),
 		])?.id, 'gpt-6-astra');
 		assert.equal(defaultCodexModel([model('grok-4.7', { supported_endpoints: ['/responses'] })])?.id, 'grok-4.7');
-		assert.equal(defaultCodexModel([model('claude-sonnet-5.5')]), undefined);
+		assert.equal(defaultCodexModel([model('claude-sonnet-5.5')])?.id, 'claude-sonnet-5.5');
+		assert.equal(defaultCodexModel([]), undefined);
 	});
 });
 
@@ -193,10 +194,10 @@ describe('codexArgs / codexEnv', () => {
 		assert.deepEqual(withDefault.slice(-2), ['exec', 'hi']);
 	});
 
-	test('sets OPENAI_API_KEY and rejects non-Responses models', () => {
+	test('sets OPENAI_API_KEY, allows any catalog model, and rejects unknown models', () => {
 		assert.equal(codexEnv({ OPENAI_API_KEY: 'sk-real' }, proxy, responsesCatalog, 'gpt-5.6-sol').OPENAI_API_KEY, 'unused');
+		assert.equal(codexEnv({}, proxy, responsesCatalog, 'claude-sonnet-5-5').OPENAI_API_KEY, 'unused');
 		assert.equal(codexEnv({}, { ...proxy, apiKey: 'k' }, responsesCatalog, undefined).OPENAI_API_KEY, 'k');
-		assert.throws(() => codexEnv({}, proxy, responsesCatalog, 'claude-sonnet-5-5'), /does not support \/responses[\s\S]*gpt-5\.6-sol/);
 		assert.throws(() => codexEnv({}, proxy, responsesCatalog, 'gpt-7'), /not found in catalog[\s\S]*gpt-5\.6-sol/);
 	});
 });
