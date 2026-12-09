@@ -116,10 +116,12 @@ function startFakeCapi(): Promise<{ url: string; requests: Recorded[]; close: ()
 	}));
 }
 
+let searchGate: (() => Promise<void>) | undefined;
 const fakeWebTools: WebTools & { calls: unknown[] } = {
 	calls: [],
 	async search(query, options) {
 		this.calls.push({ query, options });
+		await searchGate?.();
 		return [{ title: 'Node.js Releases', url: 'https://nodejs.org/en/about/previous-releases', snippet: 'Release schedule', pageAge: null }];
 	},
 	async fetchPage(url) {
@@ -214,6 +216,7 @@ describe('/v1/messages across backends', () => {
 
 		assert.deepEqual(fakeWebTools.calls, [{ query: 'node lts', options: { allowedDomains: undefined, blockedDomains: undefined } }]);
 		assert.deepEqual(message.content, [
+			{ type: 'text', text: 'Searching.' },
 			{ type: 'server_tool_use', id: 'toolu_s', name: 'web_search', input: { query: 'node lts' } },
 			{ type: 'web_search_tool_result', tool_use_id: 'toolu_s', content: [{ type: 'web_search_result', title: 'Node.js Releases', url: 'https://nodejs.org/en/about/previous-releases', encrypted_content: '', page_age: null }] },
 			{ type: 'text', text: 'native says hi' },
@@ -227,6 +230,36 @@ describe('/v1/messages across backends', () => {
 		assert.equal(first!.headers['x-initiator'], 'user');
 		assert.equal(second!.body.messages.at(-1).content[0].type, 'tool_result', 'search result fed back to the model');
 		assert.equal(second!.headers['x-initiator'], 'agent', 'hosted-tool follow-up round marked agent');
+	});
+
+	test('streams text and server_tool_use live before the hosted search finishes', async () => {
+		let releaseSearch = () => { };
+		let searchResolved = false;
+		const waiting = new Promise<void>(resolve => { releaseSearch = () => { searchResolved = true; resolve(); }; });
+		searchGate = () => waiting;
+		try {
+			const response = await post('/v1/messages', {
+				model: 'claude-sonnet-5-5', max_tokens: 10, stream: true,
+				tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }],
+				messages: [{ role: 'user', content: 'Perform a web search for the query: live stream' }],
+			});
+			assert.equal(response.status, 200);
+			const seenBeforeResult: string[] = [];
+			for await (const frame of parseSse(response.body!)) {
+				const ev = JSON.parse(frame.data) as StreamEvent;
+				if (!searchResolved) {
+					seenBeforeResult.push(ev.type === 'content_block_start' ? `start:${ev.content_block.type}:${ev.index}` : ev.type);
+					if (ev.type === 'content_block_start' && ev.content_block.type === 'server_tool_use') {
+						releaseSearch();
+					}
+				}
+			}
+			assert.ok(seenBeforeResult.includes('start:text:0'), 'round-0 text arrived before search finished');
+			assert.ok(seenBeforeResult.includes('start:server_tool_use:1'), 'server_tool_use arrived while search was still running');
+		} finally {
+			releaseSearch();
+			searchGate = undefined;
+		}
 	});
 
 	test('preserves X-Initiator: agent when translating a tool_result + reminder turn to Responses', async () => {
@@ -309,8 +342,8 @@ describe('/v1/messages across backends', () => {
 		const message = await response.json() as Message;
 		assert.equal(capi.requests.length - before, 1, 'no second upstream call: the client must run its tool first');
 		assert.equal(fakeWebTools.calls.length, 1, 'the hosted search still ran');
-		assert.deepEqual(message.content.map(b => b.type), ['server_tool_use', 'web_search_tool_result', 'tool_use']);
-		assert.equal((message.content[2] as { name: string }).name, 'get_weather');
+		assert.deepEqual(message.content.map(b => b.type), ['tool_use', 'server_tool_use', 'web_search_tool_result']);
+		assert.equal((message.content[0] as { name: string }).name, 'get_weather');
 		assert.equal(message.stop_reason, 'tool_use');
 	});
 

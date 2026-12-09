@@ -1,16 +1,19 @@
 import {
 	anthropicError,
 	collectMessage,
+	emptyMessage,
 	formatSse,
 	isServerTool,
-	messageToEvents,
+	parseJsonObject,
 	parseSse,
 	type ContentBlock,
 	type CustomTool,
-	type Message,
 	type MessagesRequest,
 	type ServerTool,
+	type StopReason,
 	type StreamEvent,
+	type TextBlock,
+	type ThinkingBlock,
 	type ToolResultBlock,
 	type ToolUseBlock,
 	type Usage,
@@ -164,31 +167,27 @@ function asCustomTool(tool: ServerTool, kind: HostedKind): CustomTool {
 		};
 }
 
-interface ToolOutcome { blocks: ContentBlock[]; text: string }
+interface ToolOutcome { result: ContentBlock; text: string }
 
 function refused(kind: HostedKind, call: ToolUseBlock, errorCode: string, text: string): ToolOutcome {
 	return {
-		blocks: [
-			{ type: 'server_tool_use', id: call.id, name: call.name, input: call.input },
-			{ type: `${kind}_tool_result`, tool_use_id: call.id, content: { type: `${kind}_tool_result_error`, error_code: errorCode } },
-		],
+		result: { type: `${kind}_tool_result`, tool_use_id: call.id, content: { type: `${kind}_tool_result_error`, error_code: errorCode } },
 		text,
 	};
 }
 
 async function execute(policy: HostedPolicy, call: ToolUseBlock, tools: WebTools, signal: AbortSignal): Promise<ToolOutcome> {
 	const { kind } = policy;
-	const use: ContentBlock = { type: 'server_tool_use', id: call.id, name: call.name, input: call.input };
 	try {
 		if (kind === 'web_search') {
 			const query = String(call.input.query ?? '');
 			const results = await tools.search(query, effectiveSearchOptions(policy, call.input), signal);
 			return {
-				blocks: [use, {
+				result: {
 					type: 'web_search_tool_result',
 					tool_use_id: call.id,
 					content: results.map(r => ({ type: 'web_search_result', title: r.title, url: r.url, encrypted_content: '', page_age: r.pageAge })),
-				}],
+				},
 				text: results.length === 0
 					? `No results for "${query}".`
 					: results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.pageAge ? ` (updated ${r.pageAge})` : ''}\n   ${r.snippet}`).join('\n\n'),
@@ -200,7 +199,7 @@ async function execute(policy: HostedPolicy, call: ToolUseBlock, tools: WebTools
 		}
 		const page = await tools.fetchPage(url, signal);
 		return {
-			blocks: [use, {
+			result: {
 				type: 'web_fetch_tool_result',
 				tool_use_id: call.id,
 				content: {
@@ -209,7 +208,7 @@ async function execute(policy: HostedPolicy, call: ToolUseBlock, tools: WebTools
 					retrieved_at: new Date().toISOString(),
 					content: { type: 'document', title: page.title, source: { type: 'text', media_type: 'text/plain', data: page.text } },
 				},
-			}],
+			},
 			text: page.title ? `# ${page.title}\n\n${page.text}` : page.text,
 		};
 	} catch (err) {
@@ -217,30 +216,139 @@ async function execute(policy: HostedPolicy, call: ToolUseBlock, tools: WebTools
 	}
 }
 
-async function runWithHostedTools(backend: Backend, call: Call, hosted: ServerTool[], tools: WebTools): Promise<Message> {
+async function startHostedStream(backend: Backend, call: Call, hosted: ServerTool[], tools: WebTools): Promise<AsyncIterable<StreamEvent>> {
 	const policies = new Map(hosted.map(tool => [tool.name, hostedPolicy(tool, hostedKind(tool)!)] as const));
-	const remaining = new Map([...policies].map(([name, policy]) => [name, policy.maxUses]));
 	const localTools = hosted.map(tool => asCustomTool(tool, policies.get(tool.name)!.kind));
-	let working: MessagesRequest = { ...call.req, stream: false, tools: [...(call.req.tools ?? []).filter(tool => !isServerTool(tool)), ...localTools] };
-	const executed: ContentBlock[] = [];
+	const initial: MessagesRequest = { ...call.req, stream: true, tools: [...(call.req.tools ?? []).filter(tool => !isServerTool(tool)), ...localTools] };
+	// Await round 0 before returning the stream so initial upstream 4xx/5xx surface as HTTP status errors.
+	const firstStream = await run(backend, { ...call, req: initial });
+	return streamWithHostedTools(firstStream, initial, backend, call, policies, tools);
+}
+
+async function* streamWithHostedTools(
+	firstStream: AsyncIterable<StreamEvent>,
+	initial: MessagesRequest,
+	backend: Backend,
+	call: Call,
+	policies: ReadonlyMap<string, HostedPolicy>,
+	tools: WebTools,
+): AsyncGenerator<StreamEvent> {
+	const remaining = new Map([...policies].map(([name, policy]) => [name, policy.maxUses]));
 	const usage: Usage = { input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 } };
+	let started = false;
+	let nextIndex = 0;
+	let working = initial;
+	let currentStream = firstStream;
+
+	const emitStart = function* (message = emptyMessage(call.req.model)): Generator<StreamEvent> {
+		if (!started) {
+			started = true;
+			yield { type: 'message_start', message: { ...message, content: [], stop_reason: null, stop_sequence: null, usage: { ...message.usage, output_tokens: 0 } } };
+		}
+	};
+	const emitWhole = function* (block: ContentBlock): Generator<StreamEvent> {
+		const index = nextIndex++;
+		yield { type: 'content_block_start', index, content_block: block };
+		yield { type: 'content_block_stop', index };
+	};
 
 	for (let round = 0; ; round++) {
-		const message = await collectMessage(await run(backend, { ...call, req: working }), call.req.model);
-		usage.input_tokens += message.usage.input_tokens;
-		usage.output_tokens += message.usage.output_tokens;
-		const calls = message.content.filter((block): block is ToolUseBlock => block.type === 'tool_use' && policies.has((block as ToolUseBlock).name));
-		if (calls.length === 0 || round >= MAX_TOOL_ROUNDS) {
-			return {
-				...message,
-				content: [...executed, ...message.content.filter(block => !calls.includes(block as ToolUseBlock))],
-				usage,
-			};
+		const roundBlocks = new Map<number, ContentBlock>();
+		const partialJson = new Map<number, string>();
+		const outIndex = new Map<number, number>();
+		const openOut = new Set<number>();
+		let roundUsage: Usage = { input_tokens: 0, output_tokens: 0 };
+		let stopReason: StopReason | null = null;
+		let stopSequence: string | null = null;
+
+		for await (const event of currentStream) {
+			switch (event.type) {
+				case 'message_start':
+					roundUsage = { ...roundUsage, ...event.message.usage };
+					yield* emitStart(event.message);
+					break;
+				case 'content_block_start': {
+					yield* emitStart();
+					const block = structuredClone(event.content_block);
+					roundBlocks.set(event.index, block);
+					if (!(block.type === 'tool_use' && policies.has((block as ToolUseBlock).name))) {
+						const index = nextIndex++;
+						outIndex.set(event.index, index);
+						openOut.add(index);
+						yield { type: 'content_block_start', index, content_block: event.content_block };
+					}
+					break;
+				}
+				case 'content_block_delta': {
+					const block = roundBlocks.get(event.index);
+					if (block) {
+						if (event.delta.type === 'text_delta') {
+							(block as TextBlock).text += event.delta.text;
+						} else if (event.delta.type === 'input_json_delta') {
+							partialJson.set(event.index, (partialJson.get(event.index) ?? '') + event.delta.partial_json);
+						} else if (event.delta.type === 'thinking_delta') {
+							(block as ThinkingBlock).thinking += event.delta.thinking;
+						}
+					}
+					const mapped = outIndex.get(event.index);
+					if (mapped !== undefined) {
+						yield { type: 'content_block_delta', index: mapped, delta: event.delta };
+					}
+					break;
+				}
+				case 'content_block_stop': {
+					const json = partialJson.get(event.index);
+					if (json !== undefined) {
+						(roundBlocks.get(event.index) as ToolUseBlock).input = parseJsonObject(json);
+						partialJson.delete(event.index);
+					}
+					const mapped = outIndex.get(event.index);
+					if (mapped !== undefined && openOut.delete(mapped)) {
+						yield { type: 'content_block_stop', index: mapped };
+					}
+					break;
+				}
+				case 'message_delta':
+					stopReason = event.delta.stop_reason;
+					stopSequence = event.delta.stop_sequence;
+					roundUsage = { ...roundUsage, ...event.usage };
+					break;
+				case 'error':
+					yield event;
+					return;
+				default:
+					break;
+			}
 		}
+
+		for (const [upstreamIdx, json] of partialJson) {
+			(roundBlocks.get(upstreamIdx) as ToolUseBlock).input = parseJsonObject(json);
+		}
+		for (const index of openOut) {
+			yield { type: 'content_block_stop', index };
+		}
+		usage.input_tokens += roundUsage.input_tokens;
+		usage.output_tokens += roundUsage.output_tokens;
+
+		const roundContent = [...roundBlocks.entries()].sort((a, b) => a[0] - b[0]).map(([, block]) => block);
+		const hostedCalls = roundContent.filter((block): block is ToolUseBlock => block.type === 'tool_use' && policies.has((block as ToolUseBlock).name));
+		const hasClientCalls = roundContent.some(block => block.type === 'tool_use' && !policies.has((block as ToolUseBlock).name));
+
+		if (hostedCalls.length === 0 || round >= MAX_TOOL_ROUNDS) {
+			yield* emitStart();
+			const finalStop = hostedCalls.length > 0 && !hasClientCalls ? 'end_turn' : stopReason;
+			yield { type: 'message_delta', delta: { stop_reason: finalStop, stop_sequence: stopSequence }, usage };
+			yield { type: 'message_stop' };
+			return;
+		}
+
 		const results: ToolResultBlock[] = [];
-		for (const toolCall of calls) {
+		for (const toolCall of hostedCalls) {
 			const policy = policies.get(toolCall.name)!;
 			const left = remaining.get(toolCall.name)!;
+			yield* emitStart();
+			// Emit server_tool_use before running the tool so streaming clients show search/fetch progress immediately.
+			yield* emitWhole({ type: 'server_tool_use', id: toolCall.id, name: toolCall.name, input: toolCall.input });
 			let outcome: ToolOutcome;
 			if (left <= 0) {
 				outcome = refused(policy.kind, toolCall, 'max_uses_exceeded', `${toolCall.name} refused: max_uses exceeded`);
@@ -250,15 +358,17 @@ async function runWithHostedTools(backend: Backend, call: Call, hosted: ServerTo
 				outcome = await execute(policy, toolCall, tools, call.signal);
 				usage.server_tool_use![policy.kind === 'web_search' ? 'web_search_requests' : 'web_fetch_requests']! += 1;
 			}
-			executed.push(...outcome.blocks);
+			yield* emitWhole(outcome.result);
 			results.push({ type: 'tool_result', tool_use_id: toolCall.id, content: outcome.text });
 		}
-		const clientCalls = message.content.filter(block => block.type === 'tool_use' && !policies.has((block as ToolUseBlock).name));
-		if (clientCalls.length > 0) {
+		if (hasClientCalls) {
 			// Return early when a round also calls a client tool; looping without its tool_result would 400 upstream.
-			return { ...message, content: [...executed, ...message.content.filter(block => !calls.includes(block as ToolUseBlock))], usage };
+			yield { type: 'message_delta', delta: { stop_reason: stopReason ?? 'tool_use', stop_sequence: stopSequence }, usage };
+			yield { type: 'message_stop' };
+			return;
 		}
-		working = { ...working, messages: [...working.messages, { role: 'assistant', content: message.content }, { role: 'user', content: results }] };
+		working = { ...working, messages: [...working.messages, { role: 'assistant', content: roundContent }, { role: 'user', content: results }] };
+		currentStream = await run(backend, { ...call, req: working });
 	}
 }
 
@@ -280,15 +390,10 @@ export function createMessagesHandler({ webTools }: MessagesOptions = {}): Route
 
 		const call: Call = { req: parsed, ctx, headers: relayedHeaders(request.headers), signal: request.signal };
 		try {
-			if (hosted.length > 0) {
-				const tools = webTools ?? createWebTools({ apiUrl: ctx.session.apiUrl, token: ctx.session.token, fetch: ctx.fetch });
-				const message = await runWithHostedTools(backend, call, hosted, tools);
-				return parsed.stream ? sseResponse(messageToEvents(message)) : Response.json(message);
-			}
-			if (parsed.stream) {
-				return sseResponse(await run(backend, call));
-			}
-			return Response.json(await collectMessage(await run(backend, call), parsed.model));
+			const events = hosted.length > 0
+				? await startHostedStream(backend, call, hosted, webTools ?? createWebTools({ apiUrl: ctx.session.apiUrl, token: ctx.session.token, fetch: ctx.fetch }))
+				: await run(backend, call);
+			return parsed.stream ? sseResponse(events) : Response.json(await collectMessage(events, parsed.model));
 		} catch (err) {
 			if (err instanceof UpstreamError) {
 				return anthropicError(err.status, err.message);
