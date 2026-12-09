@@ -1,11 +1,46 @@
 import { getCatalog, type CapiModel } from './catalog.ts';
 import { countTokens, createMessagesHandler } from './messages.ts';
-import { passthrough, type ProxyContext, type ProxyRequest, type Route } from './proxy.ts';
+import { passthrough, peekModel, postUpstream, relayedHeaders, type ProxyContext, type ProxyRequest, type Route, type RouteHandler } from './proxy.ts';
+
+const CODEX_AUTO_REVIEW_MODEL = 'codex-auto-review';
+
+export function remapCodexAutoReview(body: string, state: { lastModel?: string }): { readonly body: string; readonly remappedTo?: string } {
+	let parsed: { model?: unknown };
+	try {
+		parsed = JSON.parse(body) as { model?: unknown };
+	} catch {
+		return { body };
+	}
+	if (typeof parsed.model !== 'string' || !parsed.model) {
+		return { body };
+	}
+	if (parsed.model !== CODEX_AUTO_REVIEW_MODEL) {
+		state.lastModel = parsed.model;
+		return { body };
+	}
+	if (!state.lastModel) {
+		return { body };
+	}
+	return { body: JSON.stringify({ ...parsed, model: state.lastModel }), remappedTo: state.lastModel };
+}
+
+export function createResponsesHandler(): RouteHandler {
+	const state: { lastModel?: string } = {};
+	return async (request, ctx) => {
+		const raw = await request.body();
+		const { body, remappedTo } = remapCodexAutoReview(raw, state);
+		if (remappedTo) {
+			ctx.log.info(`[${ctx.requestId}] remapped ${CODEX_AUTO_REVIEW_MODEL} -> ${remappedTo}`);
+		}
+		ctx.log.debug(`[${ctx.requestId}] -> POST /responses model=${peekModel(body) ?? '?'}`);
+		return postUpstream(ctx, '/responses', body, relayedHeaders(request.headers), request.signal);
+	};
+}
 
 export const routes: readonly Route[] = [
 	{ method: 'GET', path: '/models', handler: listModels },
 	{ method: 'POST', path: '/chat/completions', handler: passthrough('/chat/completions') },
-	{ method: 'POST', path: '/responses', handler: passthrough('/responses') },
+	{ method: 'POST', path: '/responses', handler: createResponsesHandler() },
 	{ method: 'POST', path: '/messages', handler: createMessagesHandler() },
 	{ method: 'POST', path: '/messages/count_tokens', handler: countTokens },
 ];

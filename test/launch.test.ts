@@ -252,7 +252,22 @@ describe('ensureProxy', () => {
 
 describe('runClient', () => {
 	test('returns client exit code and reports missing executables', async () => {
+		const before = process.listenerCount('SIGTERM');
 		assert.equal(await runClient(process.execPath, ['-e', 'process.exit(3)'], process.env), 3);
 		await assert.rejects(runClient('claudia-no-such-client', [], process.env), /not found on PATH/);
+		assert.equal(process.listenerCount('SIGTERM'), before, 'signal forwarders detached after exit/error');
+	});
+
+	test('forwards SIGTERM to the running child process', async () => {
+		const baseline = process.listenerCount('SIGTERM');
+		const pending = runClient(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], process.env);
+		for (let i = 0; i < 50 && process.listenerCount('SIGTERM') === baseline; i++) {
+			await new Promise(resolve => setTimeout(resolve, 20));
+		}
+		assert.equal(process.listenerCount('SIGTERM'), baseline + 1);
+		process.emit('SIGTERM', 'SIGTERM');
+		const code = await pending;
+		assert.equal(code, 1);
+		assert.equal(process.listenerCount('SIGTERM'), baseline);
 	});
 });
