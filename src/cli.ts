@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { loadConfig } from './config.ts';
-import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, peekModel, runClient } from './launch.ts';
+import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, peekModel, runClient, writeClaudeSettings } from './launch.ts';
 
 const USAGE = 'usage: claudia [serve | claude [args...] | codex [args...] | models]';
 const [command = 'serve', ...args] = process.argv.slice(2);
@@ -24,15 +24,30 @@ try {
 		case 'claude':
 		case 'codex': {
 			const proxy = await ensureProxy(loadConfig());
+			let cleanup = async () => { };
 			try {
 				const catalog = await fetchCatalog(proxy);
 				const model = peekModel(args);
-				const [env, clientArgs] = command === 'claude'
-					? [claudeEnv(process.env, proxy, catalog, model), args]
-					: [codexEnv(process.env, proxy, catalog, model), codexArgs(proxy, args, model ? undefined : defaultCodexModel(catalog)?.id)];
+				let env: NodeJS.ProcessEnv;
+				let clientArgs: readonly string[];
+				if (command === 'claude') {
+					env = claudeEnv(process.env, proxy, catalog, model);
+					// Claude Code only honors the last --settings flag; skip injection if the caller supplied one.
+					if (hasFlag(args, '--settings')) {
+						clientArgs = args;
+					} else {
+						const settings = await writeClaudeSettings(proxy, catalog);
+						cleanup = settings.cleanup;
+						clientArgs = ['--settings', settings.file, ...args];
+					}
+				} else {
+					env = codexEnv(process.env, proxy, catalog, model);
+					clientArgs = codexArgs(proxy, args, model ? undefined : defaultCodexModel(catalog)?.id);
+				}
 				process.on('SIGINT', () => { }); // let the child handle Ctrl+C
 				process.exitCode = await runClient(command, clientArgs, env);
 			} finally {
+				await cleanup();
 				proxy.close();
 			}
 			break;

@@ -23,7 +23,7 @@ claudia codex --model gpt-5.6-sol          # extra args pass through to codex
 claudia                                    # standalone proxy on http://127.0.0.1:4242/v1
 ```
 
-`claudia claude` and `claudia codex` reuse a running server on `CLAUDIA_PORT` if one is up, otherwise run a private in-process proxy for the session. Don't set `ANTHROPIC_BASE_URL` in `~/.claude/settings.json` when using the launcher; Claude Code's settings file overrides the environment.
+`claudia claude` and `claudia codex` reuse a running server on `CLAUDIA_PORT` if one is up, otherwise run a private in-process proxy for the session. `claudia claude` also passes a temporary `--settings` file so Claude Code's `/model` picker lists your Copilot catalog (and overrides any `ANTHROPIC_BASE_URL` in `~/.claude/settings.json`) without modifying global settings.
 
 From any OpenAI SDK:
 

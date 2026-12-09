@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { normalizeModelId } from './catalog.ts';
 import type { Config } from './config.ts';
@@ -58,6 +60,18 @@ export function peekModel(args: readonly string[]): string | undefined {
 	return undefined;
 }
 
+export function hasFlag(args: readonly string[], name: string): boolean {
+	for (const arg of args) {
+		if (arg === '--') {
+			return false;
+		}
+		if (arg === name || arg.startsWith(`${name}=`)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Bare Claude Code aliases (sonnet, opus[1m], ...) are resolved by Claude Code itself.
 const CLAUDE_ALIAS = /^[a-z]+(\[1m\])?$/;
 
@@ -82,17 +96,26 @@ export function claudeEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readon
 	env.ANTHROPIC_BASE_URL = proxy.url;
 	env.ANTHROPIC_AUTH_TOKEN = proxy.apiKey ?? 'unused';
 	env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ??= '1';
-	const haiku = catalog.find(m => m.id.startsWith('claude-haiku'));
+	const opus = pickHighest(catalog.filter(m => m.id.startsWith('claude-opus')));
+	const sonnet = pickHighest(catalog.filter(m => m.id.startsWith('claude-sonnet')));
+	const haiku = pickHighest(catalog.filter(m => m.id.startsWith('claude-haiku')));
+	if (opus) {
+		env.ANTHROPIC_DEFAULT_OPUS_MODEL ??= opus.id;
+	}
+	if (sonnet) {
+		env.ANTHROPIC_DEFAULT_SONNET_MODEL ??= sonnet.id;
+	}
 	if (haiku) {
 		env.ANTHROPIC_DEFAULT_HAIKU_MODEL ??= haiku.id;
 	}
+	const fallback = defaultClaudeModel(catalog);
+	if (fallback) {
+		env.ANTHROPIC_DEFAULT_MODEL ??= fallback.id;
+	}
 	let chosen = model ?? env.ANTHROPIC_MODEL;
-	if (!chosen) {
-		const fallback = defaultClaudeModel(catalog);
-		if (fallback) {
-			env.ANTHROPIC_MODEL = fallback.id;
-			chosen = fallback.id;
-		}
+	if (!chosen && fallback) {
+		env.ANTHROPIC_MODEL = fallback.id;
+		chosen = fallback.id;
 	}
 	if (chosen && !CLAUDE_ALIAS.test(chosen)) {
 		const entry = catalog.find(m => normalizeModelId(m.id) === normalizeModelId(chosen));
@@ -105,6 +128,45 @@ export function claudeEnv(base: NodeJS.ProcessEnv, proxy: Proxy, catalog: readon
 		}
 	}
 	return env;
+}
+
+export interface ClaudeSettings {
+	readonly env: { readonly ANTHROPIC_BASE_URL: string };
+	readonly modelPicker?: {
+		readonly replaceBuiltInOptions: true;
+		readonly options: readonly { readonly model: string; readonly label: string; readonly description?: string }[];
+	};
+}
+
+// Process-scoped --settings payload: pre-fills /model from Copilot and overrides any ANTHROPIC_BASE_URL in settings.json without writing secrets to disk.
+export function claudeSettings(proxy: Proxy, catalog: readonly OpenAIModel[]): ClaudeSettings {
+	const options = catalog.map(m => {
+		const parts = [
+			m.owned_by && m.owned_by !== 'unknown' ? m.owned_by : '',
+			m.context_window ? `${Math.round(m.context_window / 1_000)}k` : '',
+		].filter(Boolean);
+		return {
+			model: m.id,
+			label: m.id,
+			...(parts.length > 0 ? { description: parts.join(', ') } : {}),
+		};
+	});
+	return {
+		env: { ANTHROPIC_BASE_URL: proxy.url },
+		...(options.length > 0 ? { modelPicker: { replaceBuiltInOptions: true, options } } : {}),
+	};
+}
+
+export async function writeClaudeSettings(proxy: Proxy, catalog: readonly OpenAIModel[]): Promise<{ readonly file: string; cleanup(): Promise<void> }> {
+	const dir = await mkdtemp(path.join(tmpdir(), 'claudia-'));
+	const file = path.join(dir, 'settings.json');
+	try {
+		await writeFile(file, JSON.stringify(claudeSettings(proxy, catalog)), { mode: 0o600 });
+	} catch (err) {
+		await rm(dir, { recursive: true, force: true });
+		throw err;
+	}
+	return { file, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
 
 // Pass provider config via unquoted -c flags so config.toml is untouched and Windows .cmd shims need no quoting.

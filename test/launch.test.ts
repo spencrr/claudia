@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
-import { claudeEnv, codexArgs, codexEnv, defaultClaudeModel, defaultCodexModel, ensureProxy, fetchCatalog, peekModel, quoteForCmd, runClient, type Proxy } from '../src/launch.ts';
+import { claudeEnv, claudeSettings, codexArgs, codexEnv, defaultClaudeModel, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, peekModel, quoteForCmd, runClient, writeClaudeSettings, type Proxy } from '../src/launch.ts';
 import type { OpenAIModel } from '../src/routes.ts';
 
 const model = (id: string, extra: Partial<OpenAIModel> = {}): OpenAIModel => ({ id, object: 'model', created: 0, owned_by: 'x', supported_endpoints: [], ...extra });
@@ -20,15 +22,28 @@ describe('peekModel', () => {
 	});
 });
 
+describe('hasFlag', () => {
+	test('detects long flags in both spellings and stops at --', () => {
+		assert.equal(hasFlag(['--settings', 'a.json', '-p', 'hi'], '--settings'), true);
+		assert.equal(hasFlag(['--settings={}'], '--settings'), true);
+		assert.equal(hasFlag(['-p', 'hi', '--', '--settings', 'a.json'], '--settings'), false);
+		assert.equal(hasFlag(['-p', 'hi'], '--settings'), false);
+	});
+});
+
 describe('claudeEnv', () => {
-	test('sets proxy env vars and defaults', () => {
-		const env = claudeEnv({ PATH: '/bin', ANTHROPIC_API_KEY: 'sk-real' }, proxy, catalog, 'gpt-6-astra');
+	test('sets proxy env vars and alias defaults', () => {
+		const full = [model('claude-opus-5.5'), model('claude-haiku-4.5'), model('claude-haiku-5.5'), ...catalog];
+		const env = claudeEnv({ PATH: '/bin', ANTHROPIC_API_KEY: 'sk-real' }, proxy, full, 'gpt-6-astra');
 		assert.equal(env.PATH, '/bin');
 		assert.equal(env.ANTHROPIC_API_KEY, undefined);
 		assert.equal(env.ANTHROPIC_BASE_URL, proxy.url);
 		assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'unused');
 		assert.equal(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1');
-		assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'claude-haiku-4.5');
+		assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'claude-opus-5.5');
+		assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'claude-sonnet-5-5');
+		assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'claude-haiku-5.5');
+		assert.equal(env.ANTHROPIC_DEFAULT_MODEL, 'claude-sonnet-5-5');
 		assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '1050000');
 	});
 
@@ -65,6 +80,39 @@ describe('claudeEnv', () => {
 	test('rejects unknown concrete model IDs without echoing env values', () => {
 		assert.throws(() => claudeEnv({}, proxy, catalog, 'gpt-7'), /--model gpt-7 not found in catalog[\s\S]*gpt-6-astra/);
 		assert.throws(() => claudeEnv({ ANTHROPIC_MODEL: 'gpt-7' }, proxy, catalog, undefined), /^Error: ANTHROPIC_MODEL not found in catalog/);
+	});
+});
+
+describe('claudeSettings / writeClaudeSettings', () => {
+	test('pre-fills modelPicker from catalog and keeps secrets out of the settings payload', () => {
+		const settings = claudeSettings({ ...proxy, apiKey: 's3cret' }, [
+			model('claude-sonnet-5.5', { owned_by: 'anthropic', context_window: 1_000_000 }),
+			model('gpt-6-astra', { owned_by: 'openai', context_window: 1_050_000 }),
+			model('mystery', { owned_by: 'unknown' }),
+		]);
+		assert.deepEqual(settings.env, { ANTHROPIC_BASE_URL: proxy.url });
+		assert.equal(JSON.stringify(settings).includes('s3cret'), false);
+		assert.deepEqual(settings.modelPicker, {
+			replaceBuiltInOptions: true,
+			options: [
+				{ model: 'claude-sonnet-5.5', label: 'claude-sonnet-5.5', description: 'anthropic, 1000k' },
+				{ model: 'gpt-6-astra', label: 'gpt-6-astra', description: 'openai, 1050k' },
+				{ model: 'mystery', label: 'mystery' },
+			],
+		});
+		assert.equal(claudeSettings(proxy, []).modelPicker, undefined);
+	});
+
+	test('writes a temp settings file and removes it on cleanup', async () => {
+		const { file, cleanup } = await writeClaudeSettings(proxy, catalog);
+		try {
+			const parsed = JSON.parse(await readFile(file, 'utf8')) as { env: { ANTHROPIC_BASE_URL: string }; modelPicker: { options: unknown[] } };
+			assert.equal(parsed.env.ANTHROPIC_BASE_URL, proxy.url);
+			assert.equal(parsed.modelPicker.options.length, catalog.length);
+		} finally {
+			await cleanup();
+		}
+		assert.equal(existsSync(file), false);
 	});
 });
 
