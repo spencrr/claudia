@@ -263,9 +263,31 @@ export function runClient(command: string, args: readonly string[], env: NodeJS.
 		}
 		const shell = /\.(cmd|bat)$/i.test(file);
 		const child = spawn(shell ? quoteForCmd(file) : file, shell ? args.map(quoteForCmd) : args, { stdio: 'inherit', env, shell });
-		child.once('error', (err: NodeJS.ErrnoException) => reject(err.code === 'ENOENT' ? new Error(`${command} not found on PATH`) : err));
-		// Attach exit only after spawn succeeds so a failed spawn cannot race with the error handler.
-		child.once('spawn', () => child.once('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0))));
+		const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGTERM'] : ['SIGTERM', 'SIGHUP'];
+		const forwarders = signals.map(signal => [signal, () => {
+			try {
+				child.kill(signal);
+			} catch { /* child already exited */ }
+		}] as const);
+		const detach = () => {
+			for (const [signal, fn] of forwarders) {
+				process.off(signal, fn);
+			}
+		};
+		child.once('error', (err: NodeJS.ErrnoException) => {
+			detach();
+			reject(err.code === 'ENOENT' ? new Error(`${command} not found on PATH`) : err);
+		});
+		// Attach exit and signal forwarding only after spawn succeeds so a failed spawn cannot race with the error handler.
+		child.once('spawn', () => {
+			for (const [signal, fn] of forwarders) {
+				process.on(signal, fn);
+			}
+			child.once('exit', (code, signal) => {
+				detach();
+				resolve(code ?? (signal ? 1 : 0));
+			});
+		});
 	});
 }
 

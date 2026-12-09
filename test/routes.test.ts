@@ -4,7 +4,7 @@ import { loadConfig } from '../src/config.ts';
 import { silentLogger } from '../src/log.ts';
 import type { CapiModel } from '../src/catalog.ts';
 import { hasVisionContent, inferenceHeaders, inferInitiator, upstreamHeaders, type ProxyContext } from '../src/proxy.ts';
-import { toOpenAIModelList } from '../src/routes.ts';
+import { createResponsesHandler, remapCodexAutoReview, toOpenAIModelList } from '../src/routes.ts';
 
 function context(overrides: Partial<ProxyContext> = {}): ProxyContext {
 	return {
@@ -91,5 +91,41 @@ describe('inferenceHeaders', () => {
 	test('returns combined headers and ignores invalid JSON', () => {
 		assert.deepEqual(inferenceHeaders(JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'image' }] }] })), { 'X-Initiator': 'user', 'Copilot-Vision-Request': 'true' });
 		assert.deepEqual(inferenceHeaders('not json'), {});
+	});
+});
+
+describe('remapCodexAutoReview', () => {
+	test('remaps codex-auto-review to the last primary model and leaves unknown/unparseable bodies alone', () => {
+		const state: { lastModel?: string } = {};
+		const beforePrimary = JSON.stringify({ model: 'codex-auto-review', input: 'r' });
+		assert.deepEqual(remapCodexAutoReview(beforePrimary, state), { body: beforePrimary });
+
+		const primary = JSON.stringify({ model: 'gpt-5.6-sol', input: 'hi' });
+		assert.deepEqual(remapCodexAutoReview(primary, state), { body: primary });
+		assert.equal(state.lastModel, 'gpt-5.6-sol');
+
+		const remapped = remapCodexAutoReview(beforePrimary, state);
+		assert.equal(remapped.remappedTo, 'gpt-5.6-sol');
+		assert.deepEqual(JSON.parse(remapped.body), { model: 'gpt-5.6-sol', input: 'r' });
+
+		assert.deepEqual(remapCodexAutoReview('not json', state), { body: 'not json' });
+	});
+
+	test('createResponsesHandler remaps codex-auto-review on the live route', async () => {
+		const seen: string[] = [];
+		const handler = createResponsesHandler();
+		const ctx = context({
+			fetch: (async (_url, init) => {
+				seen.push(String(init?.body ?? ''));
+				return Response.json({ ok: true });
+			}) as typeof globalThis.fetch,
+		});
+		const call = (body: object) => handler({
+			method: 'POST', path: '/responses', headers: new Headers(), body: async () => JSON.stringify(body), signal: new AbortController().signal,
+		}, ctx);
+
+		await call({ model: 'gpt-6-astra', input: 'hi' });
+		await call({ model: 'codex-auto-review', input: 'review' });
+		assert.deepEqual(seen.map(b => (JSON.parse(b) as { model: string }).model), ['gpt-6-astra', 'gpt-6-astra']);
 	});
 });
