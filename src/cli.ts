@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { loadConfig } from './config.ts';
-import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, isClientMetaCommand, peekModel, runClient, writeClaudeSettings } from './launch.ts';
+import { claudeEnv, codexArgs, codexEnv, defaultCodexModel, ensureProxy, fetchCatalog, hasFlag, isClientMetaCommand, peekCodexConfig, peekModel, runClient, writeClaudeSettings } from './launch.ts';
 import { VERSION } from './proxy.ts';
 
-const USAGE = 'usage: claudia [serve | claude [args...] | codex [args...] | models]';
+const USAGE = 'usage: claudia [serve | claude [args...] | codex [args...] | models [--codex]]';
+const MODELS_USAGE = 'usage: claudia models [--codex]';
 const [command = 'serve', ...args] = process.argv.slice(2);
 
 try {
@@ -12,9 +13,20 @@ try {
 			await import('./main.ts');
 			break;
 		case 'models': {
+			if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+				console.log(MODELS_USAGE);
+				break;
+			}
+			const codexOnly = args.length === 1 && args[0] === '--codex';
+			if (args.length > 0 && !codexOnly) {
+				console.error(MODELS_USAGE);
+				process.exitCode = 2;
+				break;
+			}
 			const proxy = await ensureProxy(loadConfig());
 			try {
-				for (const model of await fetchCatalog(proxy)) {
+				const models = await fetchCatalog(proxy);
+				for (const model of codexOnly ? models.filter(m => m.supported_endpoints.includes('/responses')) : models) {
 					console.log(model.id);
 				}
 			} finally {
@@ -46,8 +58,9 @@ try {
 						clientArgs = ['--settings', settings.file, ...args];
 					}
 				} else {
-					env = codexEnv(process.env, proxy, catalog, model);
-					clientArgs = codexArgs(proxy, args, model ? undefined : defaultCodexModel(catalog)?.id);
+					const codexModel = model ?? peekCodexConfig(args, 'model');
+					env = codexEnv(process.env, proxy, catalog, codexModel);
+					clientArgs = codexArgs(proxy, args, codexModel ? undefined : defaultCodexModel(catalog)?.id);
 				}
 				process.on('SIGINT', () => { }); // let the child handle Ctrl+C
 				process.exitCode = await runClient(command, clientArgs, env);

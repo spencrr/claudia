@@ -11,7 +11,7 @@ Run without cloning:
 ```sh
 npx github:spencrr/claudia claude          # launch Claude Code (auto-picks a catalog model)
 npx github:spencrr/claudia codex           # launch Codex CLI
-npx github:spencrr/claudia models          # list available Copilot models
+npx github:spencrr/claudia models          # list available Copilot models (--codex for Responses-only)
 ```
 
 Or install globally so `claudia` is on your `PATH`:

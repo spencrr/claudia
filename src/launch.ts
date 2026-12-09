@@ -49,12 +49,46 @@ export async function fetchCatalog(proxy: Proxy, fetchFn = globalThis.fetch): Pr
 }
 
 export function peekModel(args: readonly string[]): string | undefined {
-	for (const [index, arg] of args.entries()) {
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === '--') {
+			return undefined;
+		}
 		if (arg === '--model' || arg === '-m') {
-			return args[index + 1];
+			return args[i + 1];
 		}
 		if (arg.startsWith('--model=')) {
 			return arg.slice('--model='.length);
+		}
+		if (arg.startsWith('-m') && arg.length > 2) {
+			const rest = arg.slice(2);
+			return rest.startsWith('=') ? rest.slice(1) : rest;
+		}
+	}
+	return undefined;
+}
+
+export function peekCodexConfig(args: readonly string[], key: string): string | undefined {
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === '--') {
+			return undefined;
+		}
+		let entry: string | undefined;
+		if (arg === '-c' || arg === '--config') {
+			entry = args[++i];
+		} else if (arg.startsWith('--config=')) {
+			entry = arg.slice('--config='.length);
+		} else if (arg.startsWith('-c') && arg.length > 2) {
+			const rest = arg.slice(2);
+			entry = rest.startsWith('=') ? rest.slice(1) : rest;
+		}
+		if (entry === undefined) {
+			continue;
+		}
+		const eq = entry.indexOf('=');
+		if (eq !== -1 && entry.slice(0, eq).trim() === key) {
+			return entry.slice(eq + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
 		}
 	}
 	return undefined;
