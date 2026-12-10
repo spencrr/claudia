@@ -78,4 +78,15 @@ describe('messageToEvents / collectMessage', () => {
 			/overloaded_error: busy/,
 		);
 	});
+
+	test('collectMessage preserves thinking text and signature_delta', async () => {
+		const rebuilt = await collectMessage((async function* () {
+			yield { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } } as const;
+			yield { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'hmm' } } as const;
+			yield { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig_' } } as const;
+			yield { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: '123' } } as const;
+			yield { type: 'content_block_stop', index: 0 } as const;
+		})(), 'm');
+		assert.deepEqual(rebuilt.content[0], { type: 'thinking', thinking: 'hmm', signature: 'sig_123' });
+	});
 });

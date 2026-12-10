@@ -73,7 +73,7 @@ export interface Message {
 export type StreamEvent =
 	| { type: 'message_start'; message: Message }
 	| { type: 'content_block_start'; index: number; content_block: ContentBlock }
-	| { type: 'content_block_delta'; index: number; delta: { type: 'text_delta'; text: string } | { type: 'input_json_delta'; partial_json: string } | { type: 'thinking_delta'; thinking: string } }
+	| { type: 'content_block_delta'; index: number; delta: { type: 'text_delta'; text: string } | { type: 'input_json_delta'; partial_json: string } | { type: 'thinking_delta'; thinking: string } | { type: 'signature_delta'; signature: string } }
 	| { type: 'content_block_stop'; index: number }
 	| { type: 'message_delta'; delta: { stop_reason: StopReason | null; stop_sequence: string | null }; usage: Usage }
 	| { type: 'message_stop' }
@@ -212,6 +212,8 @@ export async function collectMessage(events: AsyncIterable<StreamEvent>, model: 
 					partialJson.set(event.index, (partialJson.get(event.index) ?? '') + event.delta.partial_json);
 				} else if (event.delta.type === 'thinking_delta') {
 					(block as ThinkingBlock).thinking += event.delta.thinking;
+				} else if (event.delta.type === 'signature_delta') {
+					(block as ThinkingBlock).signature = ((block as ThinkingBlock).signature ?? '') + event.delta.signature;
 				}
 				break;
 			}
