@@ -60,6 +60,19 @@ export function supportsChatCompletions(modelId: string, catalog: readonly CapiM
 	return model.supported_endpoints.includes('/chat/completions') || !model.supported_endpoints.includes('/responses');
 }
 
+// Pick upstream backend for /v1/responses; unknown models fall through to native /responses so CAPI reports them.
+export function pickResponsesBackend(modelId: string, catalog: readonly CapiModel[]): Backend {
+	const wanted = normalizeModelId(modelId);
+	const model = catalog.find(m => normalizeModelId(m.id) === wanted);
+	if (!model || model.supported_endpoints?.includes('/responses')) {
+		return 'responses';
+	}
+	if (!model.supported_endpoints?.length || model.supported_endpoints.includes('/chat/completions')) {
+		return 'chat';
+	}
+	return model.supported_endpoints.includes('/v1/messages') ? 'messages' : 'responses';
+}
+
 // claude-sonnet-5-5-20260101 -> claude-sonnet-5.5
 export function normalizeModelId(id: string): string {
 	return id.toLowerCase().replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)(?=$|-)/, '-$1.$2');

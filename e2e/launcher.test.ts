@@ -163,11 +163,24 @@ describe('claudia codex', () => {
 		assert.match(await readFile(lastMessage, 'utf8'), /PONG/);
 	});
 
-	test('rejects non-Responses models before starting Codex', async () => {
+	test('translates non-Responses models (claude-mock) through /chat/completions', async () => {
+		const lastMessage = path.join(workspace, 'last-claude.txt');
+		const firstRequest = capi.requests.length;
+		const { code, stderr } = await run(process.execPath, [
+			CLI, 'codex', 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', 'claude-mock', '--output-last-message', lastMessage, 'Reply with exactly: PONG',
+		], { cwd: workspace, env });
+		assert.equal(code, 0, stderr);
+		assert.match(await readFile(lastMessage, 'utf8'), /PONG/);
+		const turns = capi.requests.slice(firstRequest).filter(request => request.body.model === 'claude-mock');
+		assert.ok(turns.length >= 1, 'Codex never reached fake CAPI for claude-mock');
+		assert.deepEqual([...new Set(turns.map(request => request.path))], ['/chat/completions']);
+	});
+
+	test('rejects unknown models before starting Codex', async () => {
 		const requestsBefore = capi.requests.length;
-		const { code, stderr } = await run(process.execPath, [CLI, 'codex', 'exec', '-m', 'claude-mock', 'hi'], { cwd: workspace, env });
+		const { code, stderr } = await run(process.execPath, [CLI, 'codex', 'exec', '-m', 'gpt-7', 'hi'], { cwd: workspace, env });
 		assert.equal(code, 1);
-		assert.match(stderr, /does not support \/responses[\s\S]*gpt-mock/);
+		assert.match(stderr, /not found in catalog[\s\S]*gpt-mock/);
 		assert.deepEqual(capi.requests.slice(requestsBefore).map(request => request.path), ['/models']);
 	});
 
