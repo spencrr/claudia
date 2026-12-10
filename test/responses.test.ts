@@ -88,6 +88,8 @@ describe('responsesToChatRequest / responsesToMessagesRequest', () => {
 			{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'note.txt' }] },
 		]);
 		assert.deepEqual(body.tool_choice, { type: 'tool', name: 'exec_command', disable_parallel_tool_use: true });
+		const noneChoice = responsesToMessagesRequest({ ...withoutMax, tool_choice: 'none', parallel_tool_calls: false }) as Record<string, any>;
+		assert.deepEqual(noneChoice.tool_choice, { type: 'none' });
 	});
 });
 
@@ -141,6 +143,29 @@ describe('streamEventsToResponses / collectResponseObject', () => {
 			collectResponseObject(streamEventsToResponses(events({ type: 'error', error: { type: 'api_error', message: 'overloaded' } }), 'm')),
 			/overloaded/,
 		);
+	});
+
+	test('adds Anthropic cached tokens into Responses input_tokens, restores custom_tool_call, and marks truncated streams incomplete', async () => {
+		const withCache = await collectResponseObject(streamEventsToResponses(events(
+			{ type: 'message_start', message: { id: 'msg_c', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 500, cache_creation_input_tokens: 40 } } },
+			{ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call_p', name: 'apply_patch', input: {} } },
+			{ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"input":"*** Begin Patch"}' } },
+			{ type: 'content_block_stop', index: 0 },
+			{ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { input_tokens: 10, output_tokens: 7 } },
+			{ type: 'message_stop' },
+		), 'm', { addCacheToInputTokens: true, customToolNames: new Set(['apply_patch']) })) as Record<string, any>;
+		assert.equal(withCache.usage.input_tokens, 550);
+		assert.equal(withCache.usage.input_tokens_details.cached_tokens, 500);
+		assert.equal(withCache.usage.total_tokens, 557);
+		assert.equal(withCache.output[0].type, 'custom_tool_call');
+		assert.equal(withCache.output[0].input, '*** Begin Patch');
+
+		const cutOff = await collectResponseObject(streamEventsToResponses(events(
+			{ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+			{ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'half' } },
+		), 'm')) as Record<string, any>;
+		assert.equal(cutOff.status, 'incomplete');
+		assert.deepEqual(cutOff.incomplete_details, { reason: 'stream_truncated' });
 	});
 });
 

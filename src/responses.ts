@@ -300,7 +300,7 @@ export function responsesToMessagesRequest(req: ResponsesRequest): Record<string
 		...(systemParts.length > 0 ? { system: systemParts.join('\n\n') } : {}),
 		messages,
 		...(tools.length > 0 ? { tools } : {}),
-		...(toolChoice && tools.length > 0 ? { tool_choice: { ...toolChoice, ...(req.parallel_tool_calls === false ? { disable_parallel_tool_use: true } : {}) } } : {}),
+		...(toolChoice && tools.length > 0 ? { tool_choice: { ...toolChoice, ...(req.parallel_tool_calls === false && toolChoice.type !== 'none' ? { disable_parallel_tool_use: true } : {}) } } : {}),
 		...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
 		...(req.top_p !== undefined ? { top_p: req.top_p } : {}),
 		stream: true,
@@ -313,18 +313,27 @@ export interface ResponsesSseEvent {
 	readonly [key: string]: unknown;
 }
 
+export interface ResponsesStreamOptions {
+	// Anthropic's input_tokens excludes cached tokens; Responses counts cached tokens inside input_tokens.
+	readonly addCacheToInputTokens?: boolean;
+	readonly customToolNames?: ReadonlySet<string>;
+}
+
 // Translates normalized Anthropic StreamEvents (from either /chat/completions or /v1/messages) into Responses API SSE.
-export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent>, model: string): AsyncGenerator<ResponsesSseEvent> {
+export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent>, model: string, options: ResponsesStreamOptions = {}): AsyncGenerator<ResponsesSseEvent> {
+	const { addCacheToInputTokens = false, customToolNames } = options;
 	let responseId = `resp_${randomUUID().replace(/-/g, '')}`;
 	const createdAt = Math.floor(Date.now() / 1000);
 	let sequence = 0;
 	let started = false;
+	let sawEnd = false;
 	let nextOutputIndex = 0;
-	const active = new Map<number, { outputIndex: number; itemId: string; kind: 'text'; text: string } | { outputIndex: number; itemId: string; kind: 'tool'; callId: string; name: string; args: string }>();
+	const active = new Map<number, { outputIndex: number; itemId: string; kind: 'text'; text: string } | { outputIndex: number; itemId: string; kind: 'tool' | 'custom'; callId: string; name: string; args: string }>();
 	const completedOutput: Record<string, unknown>[] = [];
 	let inputTokens = 0;
 	let outputTokens = 0;
 	let cachedTokens = 0;
+	let cacheCreationTokens = 0;
 	let stopReason: string | null = null;
 
 	const emit = (type: string, data: Record<string, unknown>): ResponsesSseEvent => ({ type, sequence_number: sequence++, ...data });
@@ -357,6 +366,18 @@ export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent
 			yield emit('response.output_text.done', { output_index: block.outputIndex, item_id: block.itemId, content_index: 0, text: block.text });
 			yield emit('response.content_part.done', { output_index: block.outputIndex, item_id: block.itemId, content_index: 0, part });
 			yield emit('response.output_item.done', { output_index: block.outputIndex, item });
+		} else if (block.kind === 'custom') {
+			let rawInput = block.args;
+			try {
+				const parsed = JSON.parse(block.args) as { input?: unknown };
+				if (typeof parsed.input === 'string') {
+					rawInput = parsed.input;
+				}
+			} catch { /* keep raw text */ }
+			const item = { id: block.itemId, type: 'custom_tool_call', call_id: block.callId, name: block.name, input: rawInput, status: 'completed' };
+			completedOutput.push(item);
+			yield emit('response.custom_tool_call_input.done', { output_index: block.outputIndex, item_id: block.itemId, input: rawInput });
+			yield emit('response.output_item.done', { output_index: block.outputIndex, item });
 		} else {
 			const args = block.args || '{}';
 			const item = { id: block.itemId, type: 'function_call', call_id: block.callId, name: block.name, arguments: args, status: 'completed' };
@@ -374,6 +395,7 @@ export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent
 				}
 				inputTokens = event.message.usage.input_tokens ?? inputTokens;
 				cachedTokens = event.message.usage.cache_read_input_tokens ?? cachedTokens;
+				cacheCreationTokens = event.message.usage.cache_creation_input_tokens ?? cacheCreationTokens;
 				yield* ensureStarted();
 				break;
 			case 'content_block_start': {
@@ -391,11 +413,17 @@ export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent
 				} else if (event.content_block.type === 'tool_use') {
 					const tool = event.content_block as { id?: string; name?: string };
 					const outputIndex = nextOutputIndex++;
-					const itemId = `fc_${randomUUID().replace(/-/g, '')}`;
-					const callId = tool.id || `call_${randomUUID()}`;
 					const name = tool.name ?? '';
-					active.set(event.index, { outputIndex, itemId, kind: 'tool', callId, name, args: '' });
-					yield emit('response.output_item.added', { output_index: outputIndex, item: { id: itemId, type: 'function_call', call_id: callId, name, arguments: '', status: 'in_progress' } });
+					const isCustom = customToolNames?.has(name) === true;
+					const itemId = `${isCustom ? 'ctc' : 'fc'}_${randomUUID().replace(/-/g, '')}`;
+					const callId = tool.id || `call_${randomUUID()}`;
+					active.set(event.index, { outputIndex, itemId, kind: isCustom ? 'custom' : 'tool', callId, name, args: '' });
+					yield emit('response.output_item.added', {
+						output_index: outputIndex,
+						item: isCustom
+							? { id: itemId, type: 'custom_tool_call', call_id: callId, name, input: '', status: 'in_progress' }
+							: { id: itemId, type: 'function_call', call_id: callId, name, arguments: '', status: 'in_progress' },
+					});
 				}
 				break;
 			}
@@ -410,6 +438,8 @@ export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent
 				} else if (block.kind === 'tool' && event.delta.type === 'input_json_delta' && event.delta.partial_json) {
 					block.args += event.delta.partial_json;
 					yield emit('response.function_call_arguments.delta', { output_index: block.outputIndex, item_id: block.itemId, delta: event.delta.partial_json });
+				} else if (block.kind === 'custom' && event.delta.type === 'input_json_delta' && event.delta.partial_json) {
+					block.args += event.delta.partial_json;
 				}
 				break;
 			}
@@ -417,6 +447,7 @@ export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent
 				yield* closeBlock(event.index);
 				break;
 			case 'message_delta':
+				sawEnd = true;
 				stopReason = event.delta.stop_reason;
 				if (event.usage.input_tokens) {
 					inputTokens = event.usage.input_tokens;
@@ -427,6 +458,12 @@ export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent
 				if (event.usage.cache_read_input_tokens !== undefined) {
 					cachedTokens = event.usage.cache_read_input_tokens;
 				}
+				if (event.usage.cache_creation_input_tokens !== undefined) {
+					cacheCreationTokens = event.usage.cache_creation_input_tokens;
+				}
+				break;
+			case 'message_stop':
+				sawEnd = true;
 				break;
 			case 'error':
 				yield* ensureStarted();
@@ -442,19 +479,21 @@ export async function* streamEventsToResponses(events: AsyncIterable<StreamEvent
 	for (const blockIndex of [...active.keys()]) {
 		yield* closeBlock(blockIndex);
 	}
+	const totalInput = addCacheToInputTokens ? inputTokens + cachedTokens + cacheCreationTokens : inputTokens;
 	const usage = {
-		input_tokens: inputTokens,
+		input_tokens: totalInput,
 		input_tokens_details: { cached_tokens: cachedTokens },
 		output_tokens: outputTokens,
 		output_tokens_details: { reasoning_tokens: 0 },
-		total_tokens: inputTokens + outputTokens,
+		total_tokens: totalInput + outputTokens,
 	};
-	const incomplete = stopReason === 'max_tokens';
+	const truncated = !sawEnd;
+	const incomplete = stopReason === 'max_tokens' || truncated;
 	yield emit(incomplete ? 'response.incomplete' : 'response.completed', {
 		response: baseResponse(incomplete ? 'incomplete' : 'completed', {
 			output: completedOutput,
 			usage,
-			...(incomplete ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
+			...(incomplete ? { incomplete_details: { reason: truncated ? 'stream_truncated' : 'max_output_tokens' } } : {}),
 		}),
 	});
 }
@@ -545,7 +584,11 @@ export function createResponsesHandler(): RouteHandler {
 		if (!response.ok || !response.body) {
 			return response;
 		}
-		const events = streamEventsToResponses(toEvents(parseSse(response.body), req.model), req.model);
+		const customToolNames = new Set((req.tools ?? []).filter(t => t.type === 'custom' && t.name).map(t => t.name!));
+		const events = streamEventsToResponses(toEvents(parseSse(response.body), req.model), req.model, {
+			addCacheToInputTokens: backend === 'messages',
+			...(customToolNames.size > 0 ? { customToolNames } : {}),
+		});
 		return req.stream ? responsesSseResponse(events) : Response.json(await collectResponseObject(events));
 	};
 }
