@@ -288,6 +288,8 @@ async function* streamWithHostedTools(
 							partialJson.set(event.index, (partialJson.get(event.index) ?? '') + event.delta.partial_json);
 						} else if (event.delta.type === 'thinking_delta') {
 							(block as ThinkingBlock).thinking += event.delta.thinking;
+						} else if (event.delta.type === 'signature_delta') {
+							(block as ThinkingBlock).signature = ((block as ThinkingBlock).signature ?? '') + event.delta.signature;
 						}
 					}
 					const mapped = outIndex.get(event.index);
