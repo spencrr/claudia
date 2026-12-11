@@ -78,5 +78,5 @@ npm test
 
 cd e2e && npm ci --ignore-scripts && cd ..
 npm run test:e2e      # real Claude Code + Codex CLIs against a fake CAPI
-npm run check:live    # manual smoke check against real CAPI (~8 requests)
+npm run check:live    # manual smoke check against real CAPI (~10 requests)
 ```
