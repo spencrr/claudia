@@ -1,4 +1,4 @@
-// Live smoke check against real CAPI (~8 requests, uses your Copilot token).
+// Live smoke check against real CAPI (~10 requests, uses your Copilot token).
 import type { AddressInfo } from 'node:net';
 import { collectMessage, parseSse, textOf, type Message, type StreamEvent, type ToolUseBlock } from '../src/anthropic.ts';
 import { loadConfig } from '../src/config.ts';
@@ -49,7 +49,7 @@ console.log(`Copilot session: login=${login} plan=${plan} api=${apiUrl}\n`);
 const { data: models } = await (await fetch(`${base}/v1/models`, { headers })).json() as { data: { id: string; supported_endpoints?: string[] }[] };
 const picks = {
 	messages: models.find(m => m.id.startsWith('claude-'))?.id,
-	responses: models.find(m => !m.id.startsWith('claude-') && m.supported_endpoints?.includes('/responses'))?.id,
+	responses: models.find(m => !m.id.startsWith('claude-') && m.supported_endpoints?.includes('/responses') && !m.supported_endpoints?.includes('/chat/completions'))?.id,
 	chat: models.find(m => !m.id.startsWith('claude-') && !m.supported_endpoints?.includes('/responses'))?.id,
 };
 console.log(`catalog: ${models.length} models; using ${JSON.stringify(picks)}\n`);
@@ -84,6 +84,63 @@ if (picks.responses) {
 	await check(`responses / ${picks.responses} / max_tokens=1 probe`, async () => {
 		const message = await messages({ model: picks.responses, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] });
 		return `stop_reason=${message.stop_reason}`;
+	});
+	await check(`chat->responses / ${picks.responses} / streamed text`, async () => {
+		const response = await fetch(`${base}/v1/chat/completions`, {
+			method: 'POST', headers,
+			body: JSON.stringify({ model: picks.responses, stream: true, stream_options: { include_usage: true }, max_completion_tokens: 1024, messages: [{ role: 'user', content: 'Reply with exactly: PONG' }] }),
+		});
+		if (!response.ok || !response.body) {
+			throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
+		}
+		let text = '';
+		let finish = '';
+		let totalTokens = 0;
+		for await (const frame of parseSse(response.body)) {
+			if (frame.data === '[DONE]') {
+				break;
+			}
+			const chunk = JSON.parse(frame.data) as { choices?: { delta?: { content?: string }; finish_reason?: string | null }[]; usage?: { total_tokens?: number } };
+			text += chunk.choices?.[0]?.delta?.content ?? '';
+			if (chunk.choices?.[0]?.finish_reason) {
+				finish = chunk.choices[0].finish_reason;
+			}
+			if (chunk.usage?.total_tokens) {
+				totalTokens = chunk.usage.total_tokens;
+			}
+		}
+		if (!/PONG/i.test(text.trim()) || !finish || !totalTokens) {
+			throw new Error(`got ${JSON.stringify(text)} finish=${finish} total_tokens=${totalTokens}`);
+		}
+		return `"${text.trim()}" finish=${finish} total_tokens=${totalTokens}`;
+	});
+}
+
+if (picks.messages) {
+	await check(`responses->chat / ${picks.messages} / streamed text`, async () => {
+		const response = await fetch(`${base}/v1/responses`, {
+			method: 'POST', headers,
+			body: JSON.stringify({ model: picks.messages, stream: true, max_output_tokens: 1024, input: 'Reply with exactly: PONG' }),
+		});
+		if (!response.ok || !response.body) {
+			throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
+		}
+		let text = '';
+		let status = '';
+		let totalTokens = 0;
+		for await (const frame of parseSse(response.body)) {
+			const ev = JSON.parse(frame.data) as { type?: string; delta?: string; response?: { status?: string; usage?: { total_tokens?: number } } };
+			if (ev.type === 'response.output_text.delta' && ev.delta) {
+				text += ev.delta;
+			} else if (ev.type === 'response.completed') {
+				status = ev.response?.status ?? '';
+				totalTokens = ev.response?.usage?.total_tokens ?? 0;
+			}
+		}
+		if (!/PONG/i.test(text.trim()) || status !== 'completed' || !totalTokens) {
+			throw new Error(`got ${JSON.stringify(text)} status=${status} total_tokens=${totalTokens}`);
+		}
+		return `"${text.trim()}" status=${status} total_tokens=${totalTokens}`;
 	});
 }
 
