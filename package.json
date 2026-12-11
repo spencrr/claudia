@@ -1,6 +1,6 @@
 {
   "name": "claudia",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "OpenAI-compatible local proxy that routes model calls through your GitHub Copilot subscription",
   "type": "module",
   "private": true,
