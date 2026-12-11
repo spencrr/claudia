@@ -2,7 +2,7 @@ import type { Config } from './config.ts';
 import type { UpstreamSession } from './github.ts';
 import type { Logger } from './log.ts';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 export interface ProxyRequest {
 	readonly method: string;
