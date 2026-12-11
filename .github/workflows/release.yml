@@ -104,3 +104,41 @@ jobs:
             args+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" artifacts/*.tgz "${args[@]}"
+
+  publish-npm:
+    name: Publish to npm (OIDC)
+    needs: [check, test, build]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write # npm trusted publishing (OIDC)
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: artifacts
+      # Omit registry-url so setup-node does not write an empty _authToken that breaks tokenless OIDC.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify npm supports OIDC trusted publishing (>= 11.5.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e "
+            const [maj, min, pat] = require('child_process').execSync('npm --version', { encoding: 'utf8' }).trim().split('.').map(Number);
+            if (maj < 11 || (maj === 11 && (min < 5 || (min === 5 && pat < 1)))) {
+              console.error('npm >= 11.5.1 required for OIDC trusted publishing, got ' + [maj, min, pat].join('.'));
+              process.exit(1);
+            }
+          "
+      - name: Publish tarball to npm with provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--access public --provenance --ignore-scripts)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--tag next)
+          fi
+          npm publish artifacts/*.tgz "${args[@]}"
