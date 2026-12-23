@@ -4,6 +4,6 @@
   "type": "module",
   "devDependencies": {
     "@anthropic-ai/claude-code": "2.1.334",
-    "@openai/codex": "0.173.0"
+    "@openai/codex": "0.178.0"
   }
 }
